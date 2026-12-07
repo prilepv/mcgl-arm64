@@ -130,6 +130,20 @@ static void bound_game_shutdown(int seconds, int exit_code) {
 }
 @end
 
+static void install_runtime_menu(NSApplication *application) {
+    NSMenu *menu_bar = [[[NSMenu alloc] init] autorelease];
+    NSMenuItem *application_item = [[[NSMenuItem alloc] init] autorelease];
+    NSMenu *application_menu = [[[NSMenu alloc] initWithTitle:@"Minecraft Galaxy"] autorelease];
+    NSMenuItem *quit = [application_menu addItemWithTitle:@"Завершить Minecraft Galaxy"
+                                                 action:@selector(terminate:)
+                                          keyEquivalent:@"q"];
+    [quit setTarget:application];
+    [quit setKeyEquivalentModifierMask:NSEventModifierFlagCommand];
+    [application_item setSubmenu:application_menu];
+    [menu_bar addItem:application_item];
+    [application setMainMenu:menu_bar];
+}
+
 @interface MCGLRuntimeLifecycle : NSObject
 + (void)stopApplicationLoop;
 @end
@@ -262,6 +276,7 @@ int main(int argc, char **argv) {
     // synchronously schedules LWJGL window operations back to this thread.
     NSApplication *application = [MCGLRuntimeApplication sharedApplication];
     [application setActivationPolicy:NSApplicationActivationPolicyRegular];
+    install_runtime_menu(application);
     [application finishLaunching];
 
     NSArray *screens = [NSScreen screens];

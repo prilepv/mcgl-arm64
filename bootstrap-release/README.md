@@ -1,12 +1,14 @@
-# Minecraft Galaxy ARM64 — Bootstrap 1.8.7
+# Minecraft Galaxy ARM64 — Bootstrap 1.8.8
 
 Неофициальный нативный порт для Apple Silicon, macOS 14 или новее.
 Java 21 ARM64 встроена. Оригинальные игровые JAR и ресурсы не входят в пакет:
 при первом запуске они загружаются с официальных зеркал Minecraft Galaxy.
 
-## Изменения в 1.8.7
+## Изменения в 1.8.8
 
-- Исправлен запуск с обновлённым MCGL и добавлено отдельное обновление модуля совместимости через лаунчер.
+- Добавлена лента ВКонтакте с фото и аудио. В новостях можно выбрать источник и число постов, а список прокручивается внутри блока.
+- Добавлено завершение лаунчера и игры по ⌘Q.
+- Рендерер Metal повторно использует геометрию, сокращая загрузки на GPU.
 
 ## Установка и обновление
 
@@ -27,10 +29,10 @@ Java 21 ARM64 встроена. Оригинальные игровые JAR и �
 
 ## Ссылки
 
-- [Релиз и SHA-256](https://github.com/prilepv/mcgl-arm64/releases/tag/v1.8.7)
-- [Описание выпуска](https://github.com/prilepv/mcgl-arm64/blob/v1.8.7/docs/RELEASE-NOTES-1.8.7.md)
-- [Безопасность](https://github.com/prilepv/mcgl-arm64/blob/v1.8.7/SECURITY.md)
-- [Исходники и сборка](https://github.com/prilepv/mcgl-arm64/blob/v1.8.7/BUILDING.md)
+- [Релиз и SHA-256](https://github.com/prilepv/mcgl-arm64/releases/tag/v1.8.8)
+- [Описание выпуска](https://github.com/prilepv/mcgl-arm64/blob/v1.8.8/docs/RELEASE-NOTES-1.8.8.md)
+- [Безопасность](https://github.com/prilepv/mcgl-arm64/blob/v1.8.8/SECURITY.md)
+- [Исходники и сборка](https://github.com/prilepv/mcgl-arm64/blob/v1.8.8/BUILDING.md)
 
 Собственный код порта — MIT; сторонние компоненты сохраняют свои лицензии.
 Подробности — в THIRD-PARTY-NOTICES.md и встроенных уведомлениях.

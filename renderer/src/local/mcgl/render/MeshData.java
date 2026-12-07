@@ -37,4 +37,8 @@ public final class MeshData {
     public int vertexCount() { return vertexCount; }
     public ByteBuffer vertices() { return vertices.asReadOnlyBuffer().order(ByteOrder.nativeOrder()); }
     public IndexData indices() { return indices; }
+    /** Compares immutable upload data without creating buffer views or reading GPU memory. */
+    public boolean sameGeometry(MeshData other) {
+        return this == other || layout.equals(other.layout) && vertices.equals(other.vertices) && indices.sameBytes(other.indices);
+    }
 }

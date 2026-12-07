@@ -704,7 +704,10 @@ final class MCGLInstaller {
                     runtimes[name] = try Self.sha256File(resources.appendingPathComponent(name))
                 }
                 let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "264") ?? 264
-                adapterStore = MCGLCompatibilityAdapters(root: supportRootURL.appendingPathComponent("Compatibility/Adapters/core-17"),
+                let channel = MCGLCompatibilityAdapters.channel(for: runtimes)
+                let cache = supportRootURL.appendingPathComponent("Compatibility/Adapters/core-17")
+                    .appendingPathComponent(channel, isDirectory: true)
+                adapterStore = MCGLCompatibilityAdapters(root: cache,
                     build: build, runtimes: runtimes)
             }
             let result = adapterStore?.candidates(client: client, progress: progress) ?? []

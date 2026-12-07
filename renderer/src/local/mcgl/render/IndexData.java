@@ -106,4 +106,7 @@ public final class IndexData {
     public int count() { return count; }
     public int maximum() { return maximum; }
     public ByteBuffer bytes() { return bytes.asReadOnlyBuffer().order(ByteOrder.nativeOrder()); }
+    boolean sameBytes(IndexData other) {
+        return this == other || type == other.type && bytes.equals(other.bytes);
+    }
 }

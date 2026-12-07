@@ -56,6 +56,8 @@ final class BgfxTerrainStream implements MetalWorldLive.BgfxSink {
         return "matrixUploads=" + renderer.matrixUploads
                 + " stateUploads=" + renderer.stateUploads
                 + " streamPages=" + renderer.streamPages
+                + " streamCacheUploads=" + renderer.streamCacheUploads
+                + " streamCacheHits=" + renderer.streamCacheHits
                 + " residentPages=" + renderer.residentPages() + " geometryRepacks=" + renderer.geometryRepacks
                 + " geometryCompactions=" + renderer.geometryCompactions
                 + " renderCpuMs=" + milliseconds(stats.cpuTimeBegin(), stats.cpuTimeEnd(), stats.cpuTimerFreq())

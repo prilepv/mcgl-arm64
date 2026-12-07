@@ -6,6 +6,7 @@ import java.nio.IntBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import local.mcgl.render.IndexData;
 import local.mcgl.render.MeshData;
@@ -26,6 +27,8 @@ public final class BgfxTurnStress {
             for (int count : new int[]{1800, 5500, 13000}) {
                 Path name = output.resolve("turn-" + count);
                 MetalWorldFrame busy = frame(count);
+                // Exercise both transient index widths on each turn.
+                drawEmpty(renderer);
                 long before = renderer.streamPages;
                 renderer.draw(busy, name.toString());
                 if (renderer.streamPages - before != 2)
@@ -43,8 +46,51 @@ public final class BgfxTurnStress {
                     if (renderer.residentPages() != 2) throw new AssertionError("Unused geometry page was retained");
                 }
             }
+            verifyStreamReuse(renderer, output);
         }
         System.out.println("BGFX_TURN_STRESS_PASS world, hand and map kept their coordinates up to 13002 draws");
+    }
+
+    private static void verifyStreamReuse(BgfxTerrainRenderer renderer, Path output) throws Exception {
+        // Start with new content, then record fresh frames using identical vertex and index bytes.
+        drawEmpty(renderer);
+        Path initial = output.resolve("stream-first");
+        Path reused = output.resolve("stream-reused");
+        long streams = renderer.streamPages, uploads = renderer.streamCacheUploads, hits = renderer.streamCacheHits;
+        renderer.draw(frame(500), initial.toString());
+        renderer.draw(frame(500), null);
+        if (renderer.streamPages - streams != 4 || renderer.streamCacheUploads != uploads)
+            throw new AssertionError("Geometry must remain transient unless repeated");
+        renderer.draw(frame(500), null);
+        renderer.draw(frame(500), reused.toString());
+        if (renderer.streamPages - streams != 4 || renderer.streamCacheUploads - uploads != 2
+                || renderer.streamCacheHits - hits != 2)
+            throw new AssertionError("Identical 16- and 32-bit meshes must reuse their GPU buffers");
+
+        MetalWorldFrame changed = frame(500);
+        MeshData map = changed.meshes.get(1);
+        changed.meshes.set(1, new MeshData(map.layout(), map.vertices(),
+                IndexData.unsignedInt(IntBuffer.wrap(new int[]{0, 1, 2, 0, 1, 2}))));
+        Path changedName = output.resolve("stream-changed");
+        renderer.draw(changed, changedName.toString());
+        if (renderer.streamPages - streams != 5 || renderer.streamCacheHits - hits != 3)
+            throw new AssertionError("A changed index buffer must stream while the other mesh stays resident");
+        for (int i = 0; i < 4; i++) renderer.draw(changed, null);
+
+        byte[] expected = Files.readAllBytes(output.resolve("stream-first.tga"));
+        byte[] cached = Files.readAllBytes(output.resolve("stream-reused.tga"));
+        byte[] updated = Files.readAllBytes(output.resolve("stream-changed.tga"));
+        if (!Arrays.equals(expected, cached) || Arrays.equals(cached, updated))
+            throw new AssertionError("Reused buffers changed pixels or hid a geometry update");
+        System.out.println("BGFX_STREAM_REUSE_PASS 16/32-bit pixel parity and changed index fallback");
+    }
+
+    private static void drawEmpty(BgfxTerrainRenderer renderer) {
+        MetalWorldFrame empty = new MetalWorldFrame();
+        empty.width = WIDTH;
+        empty.height = HEIGHT;
+        empty.passes.add(pass(0, 0, 0));
+        renderer.draw(empty, null);
     }
 
     private static void verifyCachePressure(BgfxTerrainRenderer renderer) {

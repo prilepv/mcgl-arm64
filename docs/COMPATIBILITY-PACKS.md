@@ -64,8 +64,10 @@ behavior. The signed pack workflow still handles those releases.
 
 ## Independently updated adapter
 
-Launcher builds starting at 264 can download executable Java patch tools from
-`compatibility/adapters/v1/core-17/latest.adapter`. This channel uses a separate
+Launcher builds starting at 264 can download executable Java patch tools.
+Builds 264–272 use `compatibility/adapters/v1/core-17/latest.adapter`.
+Starting at build 273, the URL is keyed by the rendering libraries.
+Both URLs use a separate
 `MCGLAD1\n` envelope. Ed25519 authenticates the entire payload, comprising a
 four-byte big-endian JSON length, the JSON manifest, and the tools archive.
 The manifest binds the archive SHA-256, revision, minimum launcher build,
@@ -85,7 +87,11 @@ confirmed signed archives are retained for rollback.
 Build a module from a prepared application with
 `bash tools/build-compatibility-adapter.sh PRIVATE_KEY APP REVISION MINIMUM_BUILD /absolute/NEW.adapter`.
 Keep its immutable revision file beside `latest.adapter` on the compatibility
-branch. Validate it with `CompatibilityAdapterTest.swift` and the fixture-based
+branch. Starting with 1.8.8, put both files under
+`adapters/v1/core-17/<channel>/`, where the signing script reports the channel
+derived from the two rendering library hashes. Earlier launchers keep their
+original URL. Local adapter caches for the new channels are independent.
+Validate it with `CompatibilityAdapterTest.swift` and the fixture-based
 `CompatibilityAdapterInstallTest.swift` before publication. This channel can
 update patch code, while new graphics-library APIs still require an application
 release. Module signing authorizes executable code, so publisher keys retain

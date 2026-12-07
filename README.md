@@ -5,13 +5,13 @@
 <h1 align="center">Minecraft Galaxy ARM64</h1>
 
 <p align="center">
-  Неофициальный нативный порт для Apple Silicon · 1.8.7
+  Неофициальный нативный порт для Apple Silicon · 1.8.8
   <br>Java 21 · LWJGL 3 · Metal / OpenGL · macOS Spaces
 </p>
 
 <p align="center">
   <a href="https://github.com/prilepv/mcgl-arm64/releases/latest"><strong>Скачать для Mac</strong></a>
-  · <a href="docs/RELEASE-NOTES-1.8.7.md">Что нового</a>
+  · <a href="docs/RELEASE-NOTES-1.8.8.md">Что нового</a>
   · <a href="https://github.com/prilepv/mcgl-arm64/issues">Сообщить о проблеме</a>
 </p>
 
@@ -20,6 +20,12 @@ Minecraft Galaxy на Mac с Apple Silicon, без Rosetta и отдельной
 Это неофициальный порт, не продукт разработчиков Minecraft или Minecraft Galaxy.
 
 ![Главная лаунчера Minecraft Galaxy ARM64 1.8.0](docs/screenshots/1.8.0/launcher-play.png)
+
+## 1.8.8
+
+- Добавлена лента ВКонтакте с фото и аудио. В новостях можно выбрать источник и число постов, а список прокручивается внутри блока.
+- Добавлено завершение лаунчера и игры по ⌘Q.
+- Рендерер Metal повторно использует геометрию, сокращая загрузки на GPU.
 
 ## 1.8.7
 

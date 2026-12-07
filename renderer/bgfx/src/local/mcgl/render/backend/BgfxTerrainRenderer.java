@@ -30,6 +30,10 @@ final class BgfxTerrainRenderer implements AutoCloseable {
     private static final int MAX_RETAINED_PAGES = 256;
     private static final int COMPACTION_HEADROOM = 32;
     private static final int RETAINED_FRAMES = 60;
+    private static final long STREAM_CACHE_BYTES = 2L << 20;
+    private static final long STREAM_CACHE_MAX_MESH = 16L << 10;
+    private static final int STREAM_CACHE_MESHES = 512;
+    private static final int STREAM_CACHE_PAGES = 12;
     private static final long TARGET_PIXEL_BUDGET = 16L << 20;
     private static final int MAX_TARGETS = 32;
     private static final long[] REVERSED_DEPTH = {
@@ -64,6 +68,7 @@ final class BgfxTerrainRenderer implements AutoCloseable {
     private int width, height;
     private final boolean gameWindow;
     private final int resetFlags;
+    private final StreamMeshCache streamCache;
     private final BGFXVertexLayout layout = BGFXVertexLayout.calloc();
     private final Map<MeshData, GpuMesh> meshes = new IdentityHashMap<>();
     private final Map<MetalWorldFrame.Texture, Short> textures = new IdentityHashMap<>();
@@ -76,22 +81,29 @@ final class BgfxTerrainRenderer implements AutoCloseable {
     private final BGFXTransientIndexBuffer[] streamIndices = new BGFXTransientIndexBuffer[2];
     private int[] streamFirstVertex, streamFirstIndex;
     int matrixUploads, stateUploads;
-    long streamPages;
+    long streamPages, streamCacheUploads, streamCacheHits;
     private short offsetProgram = BGFX_INVALID_HANDLE, polygonOffset = BGFX_INVALID_HANDLE;
     private short program = BGFX_INVALID_HANDLE, terrain = BGFX_INVALID_HANDLE, drawState = BGFX_INVALID_HANDLE;
     private short atlasSampler = BGFX_INVALID_HANDLE, lightSampler = BGFX_INVALID_HANDLE, white = BGFX_INVALID_HANDLE;
     private MetalWorldFrame previous;
     private GpuMesh[] meshTable;
     private short[] textureTable;
-    private float[][] materials, polygonOffsets;
-    private long[] states;
-    private int[] views, stencils;
-    private int[][] clips;
+    private PreparedPass[] preparedPasses = new PreparedPass[0];
     private long residentGeometry;
     private final List<GeometryPage> geometryPages = new ArrayList<>();
     long geometryRepacks, geometryCompactions;
     private long generation;
     long meshUploads, textureUploads, pageUploads, targetAllocations, retainedUploads;
+
+    // Render-thread scratch space. Captured passes can still be read by other
+    // consumers, so the Metal projection and clip stay in a separate buffer.
+    private static final class PreparedPass {
+        final float[] material = new float[MATERIAL_VECTORS * 4];
+        final int[] clip = new int[4];
+        long state;
+        int view, stencil;
+        boolean clipped, usesPolygonOffset;
+    }
 
     BgfxTerrainRenderer(Path shaders, int width, int height) throws IOException {
         this(shaders, width, height, false, BGFX_RESET_VSYNC);
@@ -101,6 +113,7 @@ final class BgfxTerrainRenderer implements AutoCloseable {
         this.width = width;
         this.height = height;
         this.gameWindow = gameWindow;
+        streamCache = gameWindow ? new StreamMeshCache() : null;
         this.resetFlags = resetFlags;
         try {
             if (bgfx_get_renderer_type() != BGFX_RENDERER_TYPE_METAL)
@@ -180,16 +193,17 @@ final class BgfxTerrainRenderer implements AutoCloseable {
         int discard = BGFX_DISCARD_ALL & ~BGFX_DISCARD_TRANSFORM;
         int keepRun = discard & ~(BGFX_DISCARD_STATE | BGFX_DISCARD_BINDINGS);
         for (int p = 0; p < frame.passes.size(); p++) {
-            int[] clip = clips[p];
-            List<MetalWorldFrame.Draw> draws = frame.passes.get(p).draws;
+            PreparedPass prepared = preparedPasses[p];
+            MetalWorldFrame.Pass pass = frame.passes.get(p);
+            int[] clip = prepared.clipped ? prepared.clip : null;
+            List<MetalWorldFrame.Draw> draws = pass.draws;
             if (draws.isEmpty() || clip != null && (clip[2] <= 0 || clip[3] <= 0)) {
-                if (p == 0 || views[p] != views[p - 1]) bgfx_touch(views[p]);
+                if (p == 0 || prepared.view != preparedPasses[p - 1].view) bgfx_touch(prepared.view);
                 continue;
             }
-            float[] offset = polygonOffsets[p];
-            short passProgram = offset == null ? program : offsetProgram;
-            materialData.put(materials[p]).flip();
-            if (offset != null) offsetData.put(offset).flip();
+            short passProgram = prepared.usesPolygonOffset ? offsetProgram : program;
+            materialData.put(prepared.material).flip();
+            if (prepared.usesPolygonOffset) offsetData.put(pass.polygonFactor).put(pass.polygonUnits).put(0).put(0).flip();
             float[] lastModel = null;
             int first = 0;
             while (first < draws.size()) {
@@ -206,13 +220,13 @@ final class BgfxTerrainRenderer implements AutoCloseable {
                 mask.put(2, renderTarget(frame, state.lightmap) ? 1 : 0);
                 bgfx_set_uniform(terrain, materialData, MATERIAL_VECTORS);
                 bgfx_set_uniform(drawState, mask, 1);
-                if (offset != null) bgfx_set_uniform(polygonOffset, offsetData, 1);
+                if (prepared.usesPolygonOffset) bgfx_set_uniform(polygonOffset, offsetData, 1);
                 bgfx_set_texture(0, atlasSampler, textureTable[state.atlas], -1);
                 bgfx_set_texture(1, lightSampler, textureTable[state.lightmap], -1);
                 long topology = (state.mask & MetalWorldFrame.Draw.LINE) != 0 ? BGFX_STATE_PT_LINES : 0;
-                bgfx_set_state(states[p] | topology, 0);
+                bgfx_set_state(prepared.state | topology, 0);
                 if (clip != null) bgfx_set_scissor(clip[0], clip[1], clip[2], clip[3]);
-                if (stencils[p] != BGFX_STENCIL_NONE) bgfx_set_stencil(stencils[p], BGFX_STENCIL_NONE);
+                if (prepared.stencil != BGFX_STENCIL_NONE) bgfx_set_stencil(prepared.stencil, BGFX_STENCIL_NONE);
                 stateUploads++;
 
                 for (int i = first; i < end; i++) {
@@ -234,7 +248,7 @@ final class BgfxTerrainRenderer implements AutoCloseable {
                         bgfx_set_transient_vertex_buffer(0, streamVertices[slot], streamFirstVertex[draw.mesh], data.vertexCount());
                         bgfx_set_transient_index_buffer(streamIndices[slot], streamFirstIndex[draw.mesh], data.indices().count());
                     }
-                    bgfx_submit(views[p], passProgram, 0, i + 1 == end ? discard : keepRun);
+                    bgfx_submit(prepared.view, passProgram, 0, i + 1 == end ? discard : keepRun);
                 }
                 first = end;
             }
@@ -266,6 +280,7 @@ final class BgfxTerrainRenderer implements AutoCloseable {
         }
         meshTable = new GpuMesh[frame.meshes.size()];
         for (int i = 0; i < meshTable.length; i++) meshTable[i] = meshes.get(frame.meshes.get(i));
+        if (streamCache != null) streamCache.prepare(frame);
         textureTable = new short[frame.textures.size() + 1];
         textureTable[0] = white;
         for (int i = 1; i < textureTable.length; i++) {
@@ -276,12 +291,12 @@ final class BgfxTerrainRenderer implements AutoCloseable {
                 return handle;
             });
         }
-        materials = new float[frame.passes.size()][];
-        states = new long[materials.length];
-        polygonOffsets = new float[materials.length][];
-        views = new int[materials.length];
-        stencils = new int[materials.length];
-        clips = new int[materials.length][];
+        int passCount = frame.passes.size();
+        if (passCount > preparedPasses.length) {
+            int previousCapacity = preparedPasses.length;
+            preparedPasses = Arrays.copyOf(preparedPasses, passCount);
+            for (int i = previousCapacity; i < passCount; i++) preparedPasses[i] = new PreparedPass();
+        }
         if (gameWindow && (width != frame.width || height != frame.height)) {
             width = frame.width;
             height = frame.height;
@@ -293,18 +308,19 @@ final class BgfxTerrainRenderer implements AutoCloseable {
         int view = -1;
         boolean screenStarted = false;
         MetalWorldFrame.Texture previousTarget = null;
-        for (int i = 0; i < materials.length; i++) {
+        for (int i = 0; i < passCount; i++) {
             MetalWorldFrame.Pass pass = frame.passes.get(i);
+            PreparedPass prepared = preparedPasses[i];
             MetalWorldFrame.Texture target = pass.target;
             int targetWidth = target == null ? frame.width : target.width;
             int targetHeight = target == null ? frame.height : target.height;
-            materials[i] = material(pass, targetWidth, targetHeight);
-            clips[i] = clip(pass, targetWidth, targetHeight);
+            prepareMaterial(pass, targetWidth, targetHeight, prepared.material);
+            prepared.clipped = pass.viewport != null || pass.scissor != null;
+            if (prepared.clipped) prepareClip(pass, targetWidth, targetHeight, prepared.clip);
             int[] flags = pass.raster;
-            states[i] = state(flags);
-            if (offsetProgram != BGFX_INVALID_HANDLE && (pass.polygonFactor != 0 || pass.polygonUnits != 0))
-                polygonOffsets[i] = new float[]{pass.polygonFactor, pass.polygonUnits, 0, 0};
-            stencils[i] = stencil(flags);
+            prepared.state = state(flags);
+            prepared.usesPolygonOffset = offsetProgram != BGFX_INVALID_HANDLE && (pass.polygonFactor != 0 || pass.polygonUnits != 0);
+            prepared.stencil = stencil(flags);
             if (i == 0 || target != previousTarget || flags[9] != 0 || pass.targetClear != 0) {
                 view++;
                 int clearFlags = 0, rgba = clear;
@@ -331,7 +347,7 @@ final class BgfxTerrainRenderer implements AutoCloseable {
                 bgfx_set_view_mode(view, BGFX_VIEW_MODE_SEQUENTIAL);
                 bgfx_set_view_clear(view, clearFlags, rgba, depth, flags[13]);
             }
-            views[i] = view;
+            prepared.view = view;
             previousTarget = target;
         }
         previous = frame;
@@ -460,22 +476,7 @@ final class BgfxTerrainRenderer implements AutoCloseable {
             vertexBytes += mesh.vertexCount() * stride;
             indexBytes += mesh.indices().count() * type.bytes;
         }
-        BGFXMemory vertexMemory = bgfx_alloc(vertexBytes), indexMemory = bgfx_alloc(indexBytes);
-        ByteBuffer vertexData = vertexMemory.data(), indexData = indexMemory.data();
-        for (MeshData mesh : pending) {
-            vertexData.put(mesh.vertices());
-            indexData.put(mesh.indices().bytes());
-        }
-        short vertices = valid(bgfx_create_vertex_buffer(vertexMemory, layout, BGFX_BUFFER_NONE));
-        int flags = type == IndexData.Type.UINT32 ? BGFX_BUFFER_INDEX32 : BGFX_BUFFER_NONE;
-        short indices;
-        try {
-            indices = valid(bgfx_create_index_buffer(indexMemory, flags));
-        } catch (RuntimeException error) {
-            bgfx_destroy_vertex_buffer(vertices);
-            throw error;
-        }
-        GeometryPage page = new GeometryPage(vertices, indices, pending.toArray(new MeshData[0]), bytes, retained, generation);
+        GeometryPage page = createPage(pending, type, vertexBytes, indexBytes, bytes, retained, pending.toArray(new MeshData[0]));
         residentGeometry += bytes;
         geometryPages.add(page);
         pageUploads++;
@@ -488,6 +489,137 @@ final class BgfxTerrainRenderer implements AutoCloseable {
             meshUploads++;
             if (retained) retainedUploads++;
         }
+    }
+
+    private GeometryPage createPage(List<MeshData> pending, IndexData.Type type, int vertexBytes, int indexBytes,
+                                    long bytes, boolean retained, MeshData[] ownedMeshes) {
+        BGFXMemory vertexMemory = bgfx_alloc(vertexBytes);
+        ByteBuffer vertexData = vertexMemory.data();
+        for (MeshData mesh : pending) vertexData.put(mesh.vertices());
+        short vertices = valid(bgfx_create_vertex_buffer(vertexMemory, layout, BGFX_BUFFER_NONE));
+        int flags = type == IndexData.Type.UINT32 ? BGFX_BUFFER_INDEX32 : BGFX_BUFFER_NONE;
+        short indices;
+        try {
+            BGFXMemory indexMemory = bgfx_alloc(indexBytes);
+            ByteBuffer indexData = indexMemory.data();
+            for (MeshData mesh : pending) indexData.put(mesh.indices().bytes());
+            indices = valid(bgfx_create_index_buffer(indexMemory, flags));
+        } catch (RuntimeException error) {
+            bgfx_destroy_vertex_buffer(vertices);
+            throw error;
+        }
+        return new GeometryPage(vertices, indices, ownedMeshes, bytes, retained, generation);
+    }
+
+    /** Reuses repeated transient geometry without spending the chunk cache budget. */
+    private final class StreamMeshCache {
+        private final StreamMesh[] slots = new StreamMesh[STREAM_CACHE_MESHES];
+        private final List<GeometryPage> pages = new ArrayList<>();
+        private final List<MeshData> pending = new ArrayList<>();
+        private final int[] pendingSlots = new int[STREAM_CACHE_MESHES];
+        private long residentBytes;
+        private int slotCount;
+        private boolean allocationFailed;
+
+        void prepare(MetalWorldFrame frame) {
+            int count = 0;
+            long comparedBytes = 0;
+            for (int i = 0; i < meshTable.length && count < slots.length; i++) {
+                if (meshTable[i] != null || frame.retainedMeshes.get(i)) continue;
+                MeshData mesh = frame.meshes.get(i);
+                long bytes = meshBytes(mesh);
+                if (mesh.indices().count() == 0 || bytes > STREAM_CACHE_MAX_MESH
+                        || comparedBytes + bytes > STREAM_CACHE_BYTES
+                        || !GameTerrainFormat.LAYOUT.equals(mesh.layout())) continue;
+                comparedBytes += bytes;
+                StreamMesh slot = slots[count];
+                if (slot == null) slots[count] = slot = new StreamMesh();
+                if (count >= slotCount || !mesh.sameGeometry(slot.mesh)) {
+                    slot.frames = 1;
+                    slot.gpu = null;
+                } else if (slot.frames < 3) {
+                    slot.frames++;
+                }
+                slot.mesh = mesh;
+                slot.frameIndex = i;
+                if (slot.gpu != null) {
+                    slot.gpu.page.lastUse = generation;
+                    meshTable[i] = slot.gpu;
+                    streamCacheHits++;
+                }
+                count++;
+            }
+            for (int i = count; i < slotCount; i++) {
+                slots[i].mesh = null;
+                slots[i].gpu = null;
+            }
+            slotCount = count;
+            Iterator<GeometryPage> iterator = pages.iterator();
+            while (iterator.hasNext()) {
+                GeometryPage page = iterator.next();
+                if (page.lastUse == generation) continue;
+                page.close();
+                residentBytes -= page.bytes;
+                iterator.remove();
+            }
+            promote(IndexData.Type.UINT16);
+            promote(IndexData.Type.UINT32);
+        }
+
+        private void promote(IndexData.Type type) {
+            if (allocationFailed || pages.size() >= STREAM_CACHE_PAGES) return;
+            int vertexBytes = 0, indexBytes = 0;
+            for (int i = 0; i < slotCount; i++) {
+                StreamMesh slot = slots[i];
+                MeshData mesh = slot.mesh;
+                if (slot.gpu != null || slot.frames < 3 || mesh.indices().type() != type) continue;
+                if (residentBytes + vertexBytes + indexBytes + meshBytes(mesh) > STREAM_CACHE_BYTES) continue;
+                pendingSlots[pending.size()] = i;
+                pending.add(mesh);
+                vertexBytes += mesh.vertexCount() * GameTerrainFormat.LAYOUT.stride();
+                indexBytes += mesh.indices().count() * type.bytes;
+            }
+            if (pending.isEmpty()) return;
+            try {
+                long bytes = (long)vertexBytes + indexBytes;
+                GeometryPage page;
+                try {
+                    page = createPage(pending, type, vertexBytes, indexBytes, bytes, false, null);
+                } catch (IllegalStateException unavailable) {
+                    // Optional reuse must leave the existing transient path available.
+                    allocationFailed = true;
+                    return;
+                }
+                pages.add(page);
+                residentBytes += bytes;
+                pageUploads++;
+                int firstVertex = 0, firstIndex = 0;
+                for (int i = 0; i < pending.size(); i++) {
+                    MeshData mesh = pending.get(i);
+                    StreamMesh slot = slots[pendingSlots[i]];
+                    int vertices = mesh.vertexCount(), indices = mesh.indices().count();
+                    slot.gpu = new GpuMesh(page, firstVertex, vertices, firstIndex, indices);
+                    meshTable[slot.frameIndex] = slot.gpu;
+                    firstVertex += vertices;
+                    firstIndex += indices;
+                    meshUploads++;
+                    streamCacheUploads++;
+                }
+            } finally {
+                pending.clear();
+            }
+        }
+
+        void close() {
+            for (GeometryPage page : pages) page.close();
+            pages.clear();
+        }
+    }
+
+    private static final class StreamMesh {
+        MeshData mesh;
+        GpuMesh gpu;
+        int frames, frameIndex;
     }
 
     private static final class GeometryPage {
@@ -526,6 +658,7 @@ final class BgfxTerrainRenderer implements AutoCloseable {
     }
 
     private void releaseMeshes() {
+        if (streamCache != null) streamCache.close();
         for (GeometryPage page : geometryPages) page.close();
         geometryPages.clear();
         meshes.clear();
@@ -647,8 +780,8 @@ final class BgfxTerrainRenderer implements AutoCloseable {
             throw new IllegalStateException("bgfx terrain stride does not match MCGL");
     }
 
-    private static float[] material(MetalWorldFrame.Pass pass, int width, int height) {
-        float[] material = Arrays.copyOf(pass.material, MATERIAL_VECTORS * 4);
+    private static void prepareMaterial(MetalWorldFrame.Pass pass, int width, int height, float[] material) {
+        System.arraycopy(pass.material, 0, material, 0, pass.material.length);
         // Convert the projection before multiplying vertices to preserve far-depth precision.
         for (int column = 0; column < 16; column += 4)
             material[column + 2] = (material[column + 3] - material[column + 2]) * .5f;
@@ -666,11 +799,9 @@ final class BgfxTerrainRenderer implements AutoCloseable {
             }
         }
         for (int i = 0; i < 4; i++) material[112 + i] = pass.raster[i];
-        return material;
     }
 
-    private static int[] clip(MetalWorldFrame.Pass pass, int width, int height) {
-        if (pass.viewport == null && pass.scissor == null) return null;
+    private static void prepareClip(MetalWorldFrame.Pass pass, int width, int height, int[] clip) {
         long left = 0, bottom = 0, right = width, top = height;
         if (pass.viewport != null) {
             int[] box = pass.viewport;
@@ -682,8 +813,14 @@ final class BgfxTerrainRenderer implements AutoCloseable {
             left = Math.max(left, box[0]); bottom = Math.max(bottom, box[1]);
             right = Math.min(right, (long)box[0] + box[2]); top = Math.min(top, (long)box[1] + box[3]);
         }
-        if (left >= right || bottom >= top) return new int[4];
-        return new int[]{(int)left, height - (int)top, (int)(right - left), (int)(top - bottom)};
+        if (left >= right || bottom >= top) {
+            Arrays.fill(clip, 0);
+            return;
+        }
+        clip[0] = (int)left;
+        clip[1] = height - (int)top;
+        clip[2] = (int)(right - left);
+        clip[3] = (int)(top - bottom);
     }
 
     private static long state(int[] flags) {

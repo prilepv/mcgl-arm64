@@ -7,8 +7,16 @@ enum MCGLRenderer: String, CaseIterable {
     var title: String { self == .metal ? "Metal" : "OpenGL" }
 }
 
+enum MCGLNewsSource: String, CaseIterable {
+    case vk, forum
+
+    var title: String { self == .vk ? "ВК" : "Форум" }
+}
+
 /// Only the username is accepted here; passwords never enter preferences.
 final class MCGLLauncherPreferences {
+    static let defaultNewsCount = 10
+    static let newsCountRange = 1...20
     static let fpsLimits = [0, 60, 120, 144, 165, 180, 240]
     static let initialMemoryMBValues = [512, 1024, 2048, 4096, 6144, 8192]
     static let maximumMemoryMBValues = [1024, 2048, 4096, 6144, 8192]
@@ -23,6 +31,33 @@ final class MCGLLauncherPreferences {
     var renderer: MCGLRenderer {
         get { defaults.string(forKey: "MCGLRenderer").flatMap(MCGLRenderer.init(rawValue:)) ?? .metal }
         set { defaults.set(newValue.rawValue, forKey: "MCGLRenderer") }
+    }
+
+    var newsSource: MCGLNewsSource {
+        get { defaults.string(forKey: "MCGLNewsSource").flatMap(MCGLNewsSource.init(rawValue:)) ?? .vk }
+        set { defaults.set(newValue.rawValue, forKey: "MCGLNewsSource") }
+    }
+
+    var newsCount: Int {
+        get {
+            guard let value = defaults.object(forKey: "MCGLNewsCount") as? Int else { return Self.defaultNewsCount }
+            return Self.clampedNewsCount(value)
+        }
+        set { defaults.set(Self.clampedNewsCount(newValue), forKey: "MCGLNewsCount") }
+    }
+
+    private static func clampedNewsCount(_ value: Int) -> Int {
+        min(newsCountRange.upperBound, max(newsCountRange.lowerBound, value))
+    }
+
+    var newsAudioVolume: Float {
+        get {
+            let value = (defaults.object(forKey: "MCGLNewsAudioVolume") as? NSNumber)?.floatValue ?? 0.75
+            return value.isFinite ? min(1, max(0, value)) : 0.75
+        }
+        set {
+            if newValue.isFinite { defaults.set(min(1, max(0, newValue)), forKey: "MCGLNewsAudioVolume") }
+        }
     }
 
     var metalVSync: Bool {

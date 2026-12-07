@@ -26,6 +26,6 @@ import Foundation
         let envelope = MCGLCompatibilityAdapter.magic + (try key.signature(for: payload)) + payload
         _ = try MCGLCompatibilityAdapter.decode(envelope, key: key.publicKey.rawRepresentation, build: minimumBuild, runtimes: runtimes)
         try envelope.write(to: URL(fileURLWithPath: args[6]), options: .withoutOverwriting)
-        print("SIGNED_ADAPTER_CREATED revision=\(revision) bytes=\(envelope.count)")
+        print("SIGNED_ADAPTER_CREATED revision=\(revision) bytes=\(envelope.count) channel=\(MCGLCompatibilityAdapters.channel(for: runtimes))")
     }
 }

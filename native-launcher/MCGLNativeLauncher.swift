@@ -1,5 +1,6 @@
 import Cocoa
 import Darwin
+import AVFoundation
 
 enum GalaxyTheme {
     static let ink = NSColor(srgbRed: 0.045, green: 0.040, blue: 0.085, alpha: 1)
@@ -373,6 +374,469 @@ final class VerticalLogClipView: NSClipView {
     }
 }
 
+private final class VKPostSheet: NSObject {
+    let window: NSWindow
+    private let post: MCGLProjectNews.VKPost
+    private let link: URL
+    private let preferences: MCGLLauncherPreferences
+    private let heading: NSTextField
+    private let photo = NSImageView()
+    private let photoStatus = NSTextField(labelWithString: "")
+    private let photoCount = NSTextField(labelWithString: "")
+    private let comments = NSStackView()
+    private var back: NSButton?
+    private var next: NSButton?
+    private var photoIndex = 0
+    private var photoRequest = UUID()
+    private var photoTask: URLSessionDataTask?
+    private var detailTask: URLSessionDataTask?
+    private let audioStatus = NSTextField(labelWithString: "")
+    private var trackButtons: [NSButton] = []
+    private var activeTrack: Int?
+    private var isPlaying = false
+    private var player: AVPlayer?
+    private var playerStatus: NSKeyValueObservation?
+    private var audioNotifications: [NSObjectProtocol] = []
+    private var playbackObserver: Any?
+    private var seekRequest: UUID?
+    private let progress = SeekSlider(value: 0, minValue: 0, maxValue: 1, target: nil, action: nil)
+    private let playbackTime = NSTextField(labelWithString: "0:00 / —")
+    private let volume = NSSlider(value: 0, minValue: 0, maxValue: 1, target: nil, action: nil)
+
+    private final class SeekSlider: NSSlider {
+        private(set) var dragging = false
+        override func mouseDown(with event: NSEvent) {
+            dragging = true
+            defer { dragging = false }
+            super.mouseDown(with: event)
+        }
+    }
+
+    init(post: MCGLProjectNews.VKPost, link: URL, date: String, preferences: MCGLLauncherPreferences) {
+        self.post = post
+        self.link = link
+        self.preferences = preferences
+        heading = Self.text(post.heading ?? "Публикация Project Galaxy", size: 22, weight: .semibold)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 560), styleMask: [.titled],
+                          backing: .buffered, defer: false)
+        super.init()
+        window.title = "Project Galaxy · ВКонтакте"
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = GalaxyTheme.ink
+        window.contentMinSize = NSSize(width: 620, height: 560)
+        window.contentMaxSize = window.contentMinSize
+        let root = window.contentView!
+        root.wantsLayer = true
+        root.layer?.backgroundColor = GalaxyTheme.ink.cgColor
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.contentView = VerticalLogClipView()
+        scroll.contentView.drawsBackground = false
+        let document = MCGLAccountsDocumentView()
+        scroll.documentView = document
+        let content = NSStackView()
+        content.orientation = .vertical
+        content.alignment = .leading
+        content.spacing = 14
+        let close = makeButton("Закрыть", action: #selector(closeSheet))
+        close.keyEquivalent = "\u{1b}"
+        let original = makeButton("Открыть во ВКонтакте", action: #selector(openOriginal), symbol: "arrow.up.right")
+        for view in [scroll, close, original] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(view)
+        }
+        for view in [document, content] { view.translatesAutoresizingMaskIntoConstraints = false }
+        document.addSubview(content)
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: root.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: close.topAnchor, constant: -12),
+            close.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
+            close.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
+            close.widthAnchor.constraint(equalToConstant: 100),
+            close.heightAnchor.constraint(equalToConstant: 34),
+            original.centerYAnchor.constraint(equalTo: close.centerYAnchor),
+            original.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
+            original.widthAnchor.constraint(equalToConstant: 188),
+            original.heightAnchor.constraint(equalTo: close.heightAnchor),
+            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            content.topAnchor.constraint(equalTo: document.topAnchor, constant: 22),
+            content.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 22),
+            content.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -22),
+            content.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -22)
+        ])
+        let subtitle = Self.text(date, size: 12, weight: .medium)
+        subtitle.textColor = GalaxyTheme.muted
+        Self.append(subtitle, to: content)
+        Self.append(heading, to: content)
+        // A short opening line already shown in the heading need only appear once.
+        let body: String
+        if post.heading != nil, let newline = post.body.firstIndex(where: \.isNewline) {
+            body = String(post.body[newline...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            body = post.heading == nil ? post.body : ""
+        }
+        if !body.isEmpty { Self.append(Self.text(body, size: 14), to: content) }
+        if !post.photos.isEmpty {
+            Self.append(makeGallery(), to: content)
+        }
+        if !post.tracks.isEmpty { Self.append(makeAudio(), to: content) }
+        if post.commentCount > 0 {
+            let title = Self.text("Комментарии · \(post.commentCount)", size: 16, weight: .semibold)
+            Self.append(title, to: content)
+            comments.orientation = .vertical
+            comments.alignment = .leading
+            comments.spacing = 10
+            Self.append(comments, to: content)
+            Self.append(Self.text("Загружаем комментарии…", size: 12), to: comments)
+        }
+    }
+
+    private static func append(_ view: NSView, to stack: NSStackView) {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(view)
+        view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+    }
+
+    private func makeButton(_ title: String, action: Selector, symbol: String? = nil) -> GalaxyButton {
+        let button = GalaxyButton(title: title, target: self, action: action)
+        button.style = .secondary
+        button.symbol = symbol
+        button.isBordered = false
+        button.wantsLayer = true
+        button.setAccessibilityLabel(title)
+        return button
+    }
+
+    private func makeAudio() -> NSView {
+        let section = NSStackView()
+        section.orientation = .vertical
+        section.alignment = .leading
+        section.spacing = 8
+        Self.append(Self.text("Аудио", size: 16, weight: .semibold), to: section)
+        for (index, track) in post.tracks.enumerated() {
+            let title = Self.text(track.title, size: 14, weight: .semibold)
+            let parts = [track.artist, track.duration.map { String(format: "%d:%02d", $0 / 60, $0 % 60) } ?? ""]
+                .filter { !$0.isEmpty }
+            let subtitle = Self.text(parts.joined(separator: " · "), size: 12)
+            subtitle.textColor = GalaxyTheme.muted
+            let labels = NSStackView(views: parts.isEmpty ? [title] : [title, subtitle])
+            labels.orientation = .vertical
+            labels.alignment = .leading
+            labels.spacing = 2
+            let button = track.stream == nil
+                ? makeButton("Во ВКонтакте", action: #selector(openOriginal))
+                : makeButton("Слушать", action: #selector(toggleAudio(_:)), symbol: "play.fill")
+            button.tag = index
+            trackButtons.append(button)
+            let row = NSStackView(views: [labels, button])
+            row.alignment = .centerY
+            row.spacing = 14
+            Self.append(row, to: section)
+            NSLayoutConstraint.activate([
+                title.widthAnchor.constraint(equalTo: labels.widthAnchor),
+                button.widthAnchor.constraint(equalToConstant: 132),
+                button.heightAnchor.constraint(equalToConstant: 32)
+            ])
+            if !parts.isEmpty { subtitle.widthAnchor.constraint(equalTo: labels.widthAnchor).isActive = true }
+        }
+        if post.tracks.contains(where: { $0.stream != nil }) { Self.append(makePlaybackControls(), to: section) }
+        audioStatus.textColor = GalaxyTheme.muted
+        audioStatus.font = .systemFont(ofSize: 12)
+        audioStatus.identifier = NSUserInterfaceItemIdentifier("vk-audio-status")
+        audioStatus.isHidden = true
+        Self.append(audioStatus, to: section)
+        return section
+    }
+
+    private func makePlaybackControls() -> NSView {
+        progress.target = self
+        progress.action = #selector(seekAudio)
+        progress.isContinuous = false
+        progress.isEnabled = false
+        progress.identifier = NSUserInterfaceItemIdentifier("vk-audio-progress")
+        progress.setAccessibilityLabel("Позиция в треке")
+        progress.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        playbackTime.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        playbackTime.textColor = GalaxyTheme.muted
+        volume.target = self
+        volume.action = #selector(changeAudioVolume)
+        volume.isContinuous = true
+        volume.floatValue = preferences.newsAudioVolume
+        volume.identifier = NSUserInterfaceItemIdentifier("vk-audio-volume")
+        volume.setAccessibilityLabel("Громкость аудио новостей")
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: "speaker.wave.2", accessibilityDescription: nil)
+        icon.contentTintColor = GalaxyTheme.muted
+        let controls = NSStackView(views: [progress, playbackTime, icon, volume])
+        controls.alignment = .centerY
+        controls.distribution = .fill
+        controls.spacing = 10
+        volume.widthAnchor.constraint(equalToConstant: 92).isActive = true
+        progress.widthAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
+        return controls
+    }
+
+    @objc private func toggleAudio(_ sender: NSButton) {
+        let index = sender.tag
+        guard post.tracks.indices.contains(index), let url = post.tracks[index].stream else { return }
+        if index == activeTrack, let player {
+            isPlaying.toggle()
+            if isPlaying { player.play() } else { player.pause() }
+            updateAudioButton(index, title: isPlaying ? "Пауза" : "Продолжить",
+                              symbol: isPlaying ? "pause.fill" : "play.fill")
+            return
+        }
+        stopAudio()
+        let item = AVPlayerItem(url: url)
+        let player = AVPlayer(playerItem: item)
+        player.volume = preferences.newsAudioVolume
+        self.player = player
+        activeTrack = index
+        isPlaying = true
+        setAudioStatus("Загружаем аудио…")
+        updateAudioButton(index, title: "Пауза", symbol: "pause.fill")
+        playerStatus = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+            DispatchQueue.main.async {
+                guard let self, self.player?.currentItem === item else { return }
+                if item.status == .failed { self.audioUnavailable() }
+                else if item.status == .readyToPlay { self.setAudioStatus(nil) }
+            }
+        }
+        let center = NotificationCenter.default
+        audioNotifications = [
+            center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) {
+                [weak self] _ in
+                if self?.player?.currentItem === item { self?.stopAudio() }
+            },
+            center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main) {
+                [weak self] _ in
+                if self?.player?.currentItem === item { self?.audioUnavailable() }
+            }
+        ]
+        playbackObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) {
+            [weak self, weak player] time in
+            guard let self, let player, self.player === player else { return }
+            self.updatePlaybackTime(time.seconds, player: player)
+        }
+        player.play()
+    }
+
+    private func updatePlaybackTime(_ time: Double, player: AVPlayer) {
+        guard let index = activeTrack, !progress.dragging, seekRequest == nil, time.isFinite else { return }
+        let measured = player.currentItem?.duration.seconds ?? .nan
+        let duration = measured.isFinite && measured > 0 ? measured : Double(post.tracks[index].duration ?? 0)
+        progress.isEnabled = duration > 0 && player.currentItem?.status == .readyToPlay
+        progress.doubleValue = duration > 0 ? min(1, max(0, time / duration)) : 0
+        playbackTime.stringValue = "\(Self.timeLabel(time)) / \(duration > 0 ? Self.timeLabel(duration) : "—")"
+    }
+
+    private static func timeLabel(_ value: Double) -> String {
+        let seconds = Int(min(86400, max(0, value)))
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+
+    @objc private func seekAudio() {
+        guard let player, let index = activeTrack, player.currentItem?.status == .readyToPlay else { return }
+        let measured = player.currentItem?.duration.seconds ?? .nan
+        let duration = measured.isFinite && measured > 0 ? measured : Double(post.tracks[index].duration ?? 0)
+        guard duration > 0 else { return }
+        let request = UUID()
+        seekRequest = request
+        let position = progress.doubleValue * duration
+        playbackTime.stringValue = "\(Self.timeLabel(position)) / \(Self.timeLabel(duration))"
+        player.seek(to: CMTime(seconds: position, preferredTimescale: 600),
+                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player] _ in
+            DispatchQueue.main.async {
+                guard let self, let player, self.player === player, self.seekRequest == request else { return }
+                self.seekRequest = nil
+                self.updatePlaybackTime(player.currentTime().seconds, player: player)
+            }
+        }
+    }
+
+    @objc private func changeAudioVolume() {
+        preferences.newsAudioVolume = volume.floatValue
+        player?.volume = volume.floatValue
+    }
+
+    private func updateAudioButton(_ index: Int, title: String, symbol: String) {
+        guard let button = trackButtons[index] as? GalaxyButton else { return }
+        button.title = title
+        button.symbol = symbol
+        button.setAccessibilityLabel("\(title): \(post.tracks[index].title)")
+    }
+
+    private func setAudioStatus(_ text: String?) {
+        audioStatus.stringValue = text ?? ""
+        audioStatus.isHidden = text == nil
+    }
+
+    private func audioUnavailable() {
+        stopAudio()
+        setAudioStatus("Аудио недоступно. Его можно открыть во ВКонтакте.")
+    }
+
+    private func stopAudio() {
+        player?.pause()
+        if let playbackObserver { player?.removeTimeObserver(playbackObserver) }
+        playbackObserver = nil
+        seekRequest = nil
+        player = nil
+        playerStatus?.invalidate()
+        playerStatus = nil
+        audioNotifications.forEach(NotificationCenter.default.removeObserver)
+        audioNotifications.removeAll()
+        if let index = activeTrack { updateAudioButton(index, title: "Слушать", symbol: "play.fill") }
+        activeTrack = nil
+        isPlaying = false
+        progress.doubleValue = 0
+        progress.isEnabled = false
+        playbackTime.stringValue = "0:00 / —"
+        setAudioStatus(nil)
+    }
+
+    private static func text(_ value: String, size: CGFloat, weight: NSFont.Weight = .regular) -> NSTextField {
+        let field = NSTextField(wrappingLabelWithString: value)
+        field.font = .systemFont(ofSize: size, weight: weight)
+        field.isSelectable = true
+        field.preferredMaxLayoutWidth = 560
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.required, for: .vertical)
+        return field
+    }
+
+    private func makeGallery() -> NSView {
+        let panel = NSView()
+        panel.wantsLayer = true
+        panel.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.36).cgColor
+        panel.layer?.cornerRadius = 12
+        photo.imageScaling = .scaleProportionallyUpOrDown
+        photo.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        photo.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        photo.setAccessibilityLabel("Фотография из публикации")
+        photoStatus.textColor = GalaxyTheme.muted
+        let gallery = NSStackView()
+        gallery.orientation = .vertical
+        gallery.alignment = .leading
+        gallery.spacing = 8
+        Self.append(panel, to: gallery)
+        for view in [photo, photoStatus] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            panel.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            panel.heightAnchor.constraint(equalToConstant: 330),
+            photo.topAnchor.constraint(equalTo: panel.topAnchor, constant: 8),
+            photo.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -8),
+            photo.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 8),
+            photo.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -8),
+            photoStatus.centerXAnchor.constraint(equalTo: panel.centerXAnchor),
+            photoStatus.centerYAnchor.constraint(equalTo: panel.centerYAnchor)
+        ])
+        if post.photos.count > 1 {
+            let previous = makeButton("Назад", action: #selector(previousPhoto))
+            let following = makeButton("Дальше", action: #selector(nextPhoto))
+            photoCount.alignment = .center
+            photoCount.textColor = GalaxyTheme.muted
+            let navigation = NSStackView(views: [previous, photoCount, following])
+            navigation.spacing = 12
+            navigation.translatesAutoresizingMaskIntoConstraints = false
+            let controls = NSView()
+            controls.addSubview(navigation)
+            Self.append(controls, to: gallery)
+            NSLayoutConstraint.activate([
+                navigation.centerXAnchor.constraint(equalTo: controls.centerXAnchor),
+                navigation.topAnchor.constraint(equalTo: controls.topAnchor),
+                navigation.bottomAnchor.constraint(equalTo: controls.bottomAnchor),
+                previous.widthAnchor.constraint(equalToConstant: 82),
+                following.widthAnchor.constraint(equalTo: previous.widthAnchor),
+                previous.heightAnchor.constraint(equalToConstant: 30),
+                following.heightAnchor.constraint(equalTo: previous.heightAnchor)
+            ])
+            back = previous
+            next = following
+        }
+        return gallery
+    }
+
+    func load() {
+        if !post.photos.isEmpty { loadPhoto() }
+        guard post.heading == nil || post.commentCount > 0 else { return }
+        detailTask = MCGLProjectNews.fetchVKDetail(post) { [weak self] detail in
+            guard let self else { return }
+            if self.post.heading == nil, let heading = detail?.heading, !heading.isEmpty {
+                self.heading.stringValue = heading
+            }
+            guard self.post.commentCount > 0 else { return }
+            for row in self.comments.arrangedSubviews {
+                self.comments.removeArrangedSubview(row)
+                row.removeFromSuperview()
+            }
+            let entries = detail?.comments ?? []
+            if entries.isEmpty {
+                Self.append(Self.text("Комментарии можно посмотреть во ВКонтакте.", size: 12), to: self.comments)
+            }
+            for entry in entries {
+                let author = Self.text(entry.author, size: 13, weight: .semibold)
+                author.textColor = GalaxyTheme.cyan
+                let row = NSStackView()
+                row.orientation = .vertical
+                row.alignment = .leading
+                row.spacing = 3
+                Self.append(author, to: row)
+                Self.append(Self.text(entry.text, size: 13), to: row)
+                Self.append(row, to: self.comments)
+            }
+        }
+    }
+
+    private func loadPhoto() {
+        photoTask?.cancel()
+        photo.image = nil
+        photoStatus.stringValue = "Загружаем фотографию…"
+        photoStatus.isHidden = false
+        photoCount.stringValue = "\(photoIndex + 1) из \(post.photos.count)"
+        back?.isEnabled = photoIndex > 0
+        next?.isEnabled = photoIndex + 1 < post.photos.count
+        let request = UUID()
+        photoRequest = request
+        photoTask = MCGLProjectNews.fetchVKPhoto(post.photos[photoIndex]) { [weak self] image in
+            guard let self, self.photoRequest == request else { return }
+            if let image {
+                self.photo.image = NSImage(cgImage: image, size: .zero)
+                self.photoStatus.isHidden = true
+            } else {
+                self.photoStatus.stringValue = "Фотография недоступна."
+            }
+        }
+    }
+
+    func cancel() {
+        photoTask?.cancel()
+        detailTask?.cancel()
+        stopAudio()
+    }
+
+    @objc private func previousPhoto() {
+        guard photoIndex > 0 else { return }
+        photoIndex -= 1
+        loadPhoto()
+    }
+
+    @objc private func nextPhoto() {
+        guard photoIndex + 1 < post.photos.count else { return }
+        photoIndex += 1
+        loadPhoto()
+    }
+
+    @objc private func closeSheet() { window.sheetParent?.endSheet(window) }
+    @objc private func openOriginal() { NSWorkspace.shared.open(link) }
+}
+
 final class LauncherBackgroundView: NSView {
     private let artwork: NSImage?
 
@@ -413,6 +877,8 @@ final class LauncherBackgroundView: NSView {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate {
     static let windowSize = NSSize(width: 1060, height: 662)
     private static let newsRowHeight: CGFloat = 47
+    private static let visibleNewsRows = 4
+    private static let newsRowSpacing: CGFloat = 4
     private enum HeaderPanel { case accounts, settings }
     enum UpdatePhase: CaseIterable { case idle, available, checking, downloading, verifying, restarting }
     private let preferences: MCGLLauncherPreferences
@@ -511,8 +977,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var metalVSyncButton: NSButton!
     private var launchButton: GalaxyButton!
     private var newsRows: NSStackView!
+    private var newsScroll: NSScrollView!
+    private var newsDocumentFitsViewport: NSLayoutConstraint!
+    private var newsCountField: NSTextField!
+    private var newsSourceControl: NSSegmentedControl!
+    private var allNewsButton: NSButton!
     private var newsItems: [MCGLProjectNews] = []
     private var newsTask: URLSessionDataTask?
+    private var newsRequest: UUID?
+    private var newsThumbnailTasks: [URLSessionDataTask] = []
+    private var vkPostSheet: VKPostSheet?
     private var rendererButtons: [MCGLRenderer: GalaxyContentButton] = [:]
     private var launchState: MCGLLaunchState = .ready {
         didSet { refreshLaunchButton() }
@@ -548,8 +1022,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         checkForLauncherUpdates(silent: true)
-        newsTask = MCGLProjectNews.fetch { [weak self] items in self?.showProjectNews(items) }
+        loadProjectNews()
         if let selected = accounts.selected { queueAccountRefresh(selected.id) }
+    }
+
+    static func installApplicationMenu(on application: NSApplication) {
+        let menuBar = NSMenu()
+        let applicationItem = NSMenuItem()
+        let menu = NSMenu(title: "Minecraft Galaxy ARM64")
+        let quit = menu.addItem(withTitle: "Завершить Minecraft Galaxy ARM64",
+                                action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        quit.target = application
+        quit.keyEquivalentModifierMask = .command
+        applicationItem.submenu = menu
+        menuBar.addItem(applicationItem)
+        application.mainMenu = menuBar
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -578,7 +1065,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             gameApplication.terminate()
         }
         cleanupTransport()
+        newsRequest = nil
         newsTask?.cancel()
+        newsThumbnailTasks.forEach { $0.cancel() }
+        vkPostSheet?.cancel()
         accountQueue.removeAll()
         accountRequestTokens.removeAll()
         accountRequests.values.forEach { $0.cancel() }
@@ -685,7 +1175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         accountsPanel = makeHeaderPanel(makeAccountsPanel(), id: "header-accounts-panel",
                                         anchor: profile, size: NSSize(width: 580, height: 500))
         settingsPanel = makeHeaderPanel(makeSettingsPanel(), id: "header-settings-panel",
-                                        anchor: settings, size: NSSize(width: 502, height: 456))
+                                        anchor: settings, size: NSSize(width: 502, height: 520))
         refreshMemoryControls()
         rebuildAccounts()
         showPage(0)
@@ -1031,9 +1521,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let icon = NSImageView(image: NSImage(systemSymbolName: "newspaper", accessibilityDescription: nil)!)
         icon.contentTintColor = GalaxyTheme.cyan
         let heading = label("Новости проекта", size: 18, weight: .semibold)
+        heading.lineBreakMode = .byTruncatingTail
+        heading.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let sources = NSSegmentedControl(labels: MCGLNewsSource.allCases.map(\.title), trackingMode: .selectOne,
+                                        target: self, action: #selector(changeNewsSource(_:)))
+        sources.controlSize = .small
+        sources.segmentStyle = .rounded
+        sources.identifier = NSUserInterfaceItemIdentifier("project-news-source")
+        sources.setAccessibilityLabel("Источник новостей")
+        newsSourceControl = sources
         let all = actionButton("Все новости", symbol: "arrow.up.right", action: #selector(openAllNews))
         all.identifier = NSUserInterfaceItemIdentifier("all-project-news")
-        all.toolTip = "Открыть новости на официальном форуме MCGL"
+        allNewsButton = all
 
         let well = makeCardView(radius: 12)
         well.layer?.backgroundColor = NSColor(srgbRed: 0.054, green: 0.045, blue: 0.099, alpha: 1).cgColor
@@ -1044,14 +1543,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         scroll.autohidesScrollers = true
         scroll.contentView = VerticalLogClipView()
         scroll.contentView.drawsBackground = false
+        newsScroll = scroll
         let document = MCGLAccountsDocumentView()
         document.translatesAutoresizingMaskIntoConstraints = false
         scroll.documentView = document
-        newsRows = verticalStack([], spacing: 4)
+        newsRows = verticalStack([], spacing: Self.newsRowSpacing)
         newsRows.distribution = .fillEqually
         let fitViewport = document.heightAnchor.constraint(equalTo: scroll.contentView.heightAnchor)
         fitViewport.priority = .defaultHigh
-        add([tile, heading, all, well], to: panel)
+        newsDocumentFitsViewport = fitViewport
+        add([tile, heading, sources, all, well], to: panel)
         add([scroll], to: well)
         add([icon], to: tile)
         add([newsRows], to: document)
@@ -1065,7 +1566,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             icon.widthAnchor.constraint(equalToConstant: 16),
             icon.heightAnchor.constraint(equalTo: icon.widthAnchor),
             heading.leadingAnchor.constraint(equalTo: tile.trailingAnchor, constant: 9),
+            heading.trailingAnchor.constraint(lessThanOrEqualTo: sources.leadingAnchor, constant: -10),
             heading.centerYAnchor.constraint(equalTo: all.centerYAnchor),
+            sources.trailingAnchor.constraint(equalTo: all.leadingAnchor, constant: -8),
+            sources.centerYAnchor.constraint(equalTo: all.centerYAnchor),
+            sources.widthAnchor.constraint(equalToConstant: 112),
             all.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -13),
             all.topAnchor.constraint(equalTo: panel.topAnchor, constant: 10),
             all.widthAnchor.constraint(equalToConstant: 127),
@@ -1085,8 +1590,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             newsRows.trailingAnchor.constraint(equalTo: document.trailingAnchor),
             newsRows.bottomAnchor.constraint(equalTo: document.bottomAnchor)
         ])
-        showNewsMessage("Загружаем новости MCGL…")
+        updateNewsSourceControls()
+        showNewsMessage("Загружаем новости…")
         return panel
+    }
+
+    private func updateNewsSourceControls() {
+        let source = preferences.newsSource
+        newsSourceControl.selectedSegment = MCGLNewsSource.allCases.firstIndex(of: source) ?? 0
+        allNewsButton.toolTip = source == .vk ? "Открыть Project Galaxy во ВКонтакте" : "Открыть новости на форуме MCGL"
+    }
+
+    @objc private func changeNewsSource(_ sender: NSSegmentedControl) {
+        let sources = MCGLNewsSource.allCases
+        guard sources.indices.contains(sender.selectedSegment) else { return }
+        let source = sources[sender.selectedSegment]
+        if source == preferences.newsSource && (newsTask != nil || !newsItems.isEmpty) { return }
+        preferences.newsSource = source
+        loadProjectNews()
+    }
+
+    private func loadProjectNews() {
+        updateNewsSourceControls()
+        newsTask?.cancel()
+        showProjectNews([], loading: true)
+        let request = UUID()
+        newsRequest = request
+        newsTask = MCGLProjectNews.fetch(preferences.newsSource, count: preferences.newsCount) { [weak self] items in
+            guard let self, self.newsRequest == request else { return }
+            self.newsRequest = nil
+            self.newsTask = nil
+            self.showProjectNews(items)
+        }
     }
 
     private func showNewsMessage(_ text: String) {
@@ -1106,11 +1641,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         ])
     }
 
-    private func showProjectNews(_ items: [MCGLProjectNews]) {
+    private func showProjectNews(_ items: [MCGLProjectNews], loading: Bool = false) {
+        newsThumbnailTasks.forEach { $0.cancel() }
+        newsThumbnailTasks.removeAll()
         newsItems = items
+        newsScroll.contentView.scroll(to: .zero)
         newsRows.arrangedSubviews.forEach { newsRows.removeArrangedSubview($0); $0.removeFromSuperview() }
+        let overflows = items.count > Self.visibleNewsRows
+        // The document may be taller than the viewport. Fitting it to the viewport
+        // while also enforcing row sizes lets AppKit grow the whole window.
+        newsDocumentFitsViewport.isActive = !overflows
         if items.isEmpty {
-            showNewsMessage("Новости временно недоступны. Открыть ленту можно на форуме.")
+            showNewsMessage(loading ? "Загружаем новости…" : "Новости временно недоступны. Можно открыть источник или переключить ленту.")
             return
         }
         for (index, item) in items.enumerated() {
@@ -1127,9 +1669,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             let title = item.title ?? formattedNewsDate(item.date)
             row.setAccessibilityLabel([title, item.text].filter { !$0.isEmpty }.joined(separator: ". "))
 
-            let symbol = NSImageView()
-            symbol.image = NSImage(systemSymbolName: item.symbol, accessibilityDescription: nil)
-            symbol.contentTintColor = GalaxyTheme.cyan
+            let artwork = makeNewsArtwork(item)
             let headline = label(title, size: item.title == nil ? 11 : 14, weight: .semibold,
                                  color: item.title == nil ? GalaxyTheme.cyan : .white)
             let summary = label(item.text, size: 12, color: GalaxyTheme.muted)
@@ -1140,20 +1680,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             }
             let arrow = NSImageView()
-            arrow.image = NSImage(systemSymbolName: item.link == nil ? "chevron.right" : "arrow.up.right",
+            arrow.image = NSImage(systemSymbolName: item.link == nil || item.vkPost != nil ? "chevron.right" : "arrow.up.right",
                                   accessibilityDescription: nil)
             arrow.contentTintColor = GalaxyTheme.muted
             let text = verticalStack([headline, summary], spacing: 3)
-            add([symbol, text, arrow], to: row)
+            add([artwork, text, arrow], to: row)
             newsRows.addArrangedSubview(row)
+            let visibleRows = CGFloat(Self.visibleNewsRows)
+            let rowHeight = overflows
+                ? row.heightAnchor.constraint(equalTo: newsScroll.contentView.heightAnchor, multiplier: 1 / visibleRows,
+                    constant: -Self.newsRowSpacing * (visibleRows - 1) / visibleRows)
+                : row.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.newsRowHeight)
             NSLayoutConstraint.activate([
                 row.widthAnchor.constraint(equalTo: newsRows.widthAnchor),
-                row.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.newsRowHeight),
-                symbol.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 12),
-                symbol.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-                symbol.widthAnchor.constraint(equalToConstant: 20),
-                symbol.heightAnchor.constraint(equalTo: symbol.widthAnchor),
-                text.leadingAnchor.constraint(equalTo: symbol.trailingAnchor, constant: 10),
+                rowHeight,
+                artwork.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 12),
+                artwork.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                artwork.heightAnchor.constraint(equalTo: artwork.widthAnchor),
+                text.leadingAnchor.constraint(equalTo: artwork.trailingAnchor, constant: 10),
                 text.trailingAnchor.constraint(equalTo: arrow.leadingAnchor, constant: -10),
                 text.centerYAnchor.constraint(equalTo: row.centerYAnchor),
                 headline.widthAnchor.constraint(equalTo: text.widthAnchor),
@@ -1164,6 +1708,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 arrow.heightAnchor.constraint(equalTo: arrow.widthAnchor)
             ])
         }
+    }
+
+    private func makeNewsArtwork(_ item: MCGLProjectNews) -> NSView {
+        let symbol = NSImageView()
+        symbol.image = NSImage(systemSymbolName: item.symbol, accessibilityDescription: nil)
+        symbol.contentTintColor = GalaxyTheme.cyan
+        guard let url = item.vkPost?.thumbnail else {
+            symbol.widthAnchor.constraint(equalToConstant: 20).isActive = true
+            return symbol
+        }
+        let tile = NSView()
+        tile.identifier = NSUserInterfaceItemIdentifier("project-news-thumbnail")
+        tile.wantsLayer = true
+        tile.layer?.cornerRadius = 6
+        tile.layer?.masksToBounds = true
+        tile.layer?.backgroundColor = GalaxyTheme.ink.cgColor
+        tile.layer?.contentsGravity = .resizeAspectFill
+        add([symbol], to: tile)
+        NSLayoutConstraint.activate([
+            tile.widthAnchor.constraint(equalToConstant: 36),
+            symbol.centerXAnchor.constraint(equalTo: tile.centerXAnchor),
+            symbol.centerYAnchor.constraint(equalTo: tile.centerYAnchor),
+            symbol.widthAnchor.constraint(equalToConstant: 18),
+            symbol.heightAnchor.constraint(equalTo: symbol.widthAnchor)
+        ])
+        let task = MCGLProjectNews.fetchVKPhoto(url, thumbnail: true) { [weak tile, weak symbol] image in
+            guard let image else { return }
+            tile?.layer?.contents = image
+            symbol?.isHidden = true
+        }
+        newsThumbnailTasks.append(task)
+        return tile
     }
 
     private func formattedNewsDate(_ date: String?) -> String {
@@ -1178,12 +1754,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         return display.string(from: value)
     }
 
-    @objc private func openAllNews() { NSWorkspace.shared.open(MCGLProjectNews.allNews) }
+    @objc private func openAllNews() { NSWorkspace.shared.open(preferences.newsSource.allNews) }
 
     @objc private func openNewsItem(_ sender: NSButton) {
         guard newsItems.indices.contains(sender.tag) else { return }
         let item = newsItems[sender.tag]
         if let link = item.link {
+            if let post = item.vkPost {
+                let sheet = VKPostSheet(post: post, link: link, date: formattedNewsDate(item.date), preferences: preferences)
+                vkPostSheet = sheet
+                window.beginSheet(sheet.window) { [weak self] _ in
+                    self?.vkPostSheet?.cancel()
+                    self?.vkPostSheet = nil
+                }
+                sheet.load()
+                return
+            }
             NSWorkspace.shared.open(link)
             return
         }
@@ -1695,6 +2281,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let heading = label("Настройки", size: 21, weight: .semibold)
         let memoryCard = makeCardView()
         let performanceCard = makeCardView()
+        let newsCard = makeCardView()
         let memoryTitle = sectionLabel("Память игры")
         let initialLabel = valueLabel("При запуске")
         let maximumLabel = valueLabel("Максимум")
@@ -1770,8 +2357,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let performanceStack = verticalStack(
             [performanceTitle, fpsRow, metalVSyncButton, multicoreButton, chunkVboButton, graphicsDiagnosticsButton], spacing: 10)
         pin(performanceStack, inside: performanceCard, inset: 16)
-        let savedHint = note("Настройки сохраняются и применяются при следующем запуске игры.")
-        add([savedHint], to: page)
+        let countLabel = valueLabel("Записей в новостях")
+        let count = NSTextField(string: String(preferences.newsCount))
+        count.identifier = NSUserInterfaceItemIdentifier("newsCount")
+        count.setAccessibilityLabel("Количество записей в новостях ВК и форума")
+        count.alignment = .center
+        count.delegate = self
+        count.target = self
+        count.action = #selector(newsCountChanged(_:))
+        styleField(count)
+        newsCountField = count
+        let bounds = MCGLLauncherPreferences.newsCountRange
+        let countHint = valueLabel("\(bounds.lowerBound)–\(bounds.upperBound) · ВК и форум")
+        let newsSettings = NSStackView(views: [countLabel, count, countHint])
+        newsSettings.alignment = .centerY
+        newsSettings.spacing = 12
+        let savedHint = note("Игровые настройки применяются при следующем запуске игры.")
+        add([newsCard, savedHint], to: page)
+        add([newsSettings], to: newsCard)
         NSLayoutConstraint.activate([
             heading.topAnchor.constraint(equalTo: page.topAnchor, constant: 4),
             heading.leadingAnchor.constraint(equalTo: page.leadingAnchor),
@@ -1783,7 +2386,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             performanceCard.leadingAnchor.constraint(equalTo: page.leadingAnchor),
             performanceCard.trailingAnchor.constraint(equalTo: page.trailingAnchor),
             performanceCard.bottomAnchor.constraint(equalTo: performanceStack.bottomAnchor, constant: 16),
-            savedHint.topAnchor.constraint(equalTo: performanceCard.bottomAnchor, constant: 12),
+            newsCard.topAnchor.constraint(equalTo: performanceCard.bottomAnchor, constant: 12),
+            newsCard.leadingAnchor.constraint(equalTo: page.leadingAnchor),
+            newsCard.trailingAnchor.constraint(equalTo: page.trailingAnchor),
+            newsSettings.topAnchor.constraint(equalTo: newsCard.topAnchor, constant: 10),
+            newsSettings.bottomAnchor.constraint(equalTo: newsCard.bottomAnchor, constant: -10),
+            newsSettings.leadingAnchor.constraint(equalTo: newsCard.leadingAnchor, constant: 16),
+            newsSettings.trailingAnchor.constraint(lessThanOrEqualTo: newsCard.trailingAnchor, constant: -16),
+            count.widthAnchor.constraint(equalToConstant: 55),
+            count.heightAnchor.constraint(equalToConstant: 26),
+            savedHint.topAnchor.constraint(equalTo: newsCard.bottomAnchor, constant: 12),
             savedHint.leadingAnchor.constraint(equalTo: page.leadingAnchor),
             savedHint.trailingAnchor.constraint(equalTo: page.trailingAnchor),
             savedHint.bottomAnchor.constraint(lessThanOrEqualTo: page.bottomAnchor)
@@ -2203,9 +2815,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     func controlTextDidEndEditing(_ notification: Notification) {
+        if let field = notification.object as? NSTextField, field === newsCountField {
+            newsCountChanged(field)
+            return
+        }
         guard launchState == .ready, notification.object as? NSTextField === passwordField else { return }
         do { try persistSelectedPassword() }
         catch { showError(error.localizedDescription) }
+    }
+
+    @objc private func newsCountChanged(_ sender: NSTextField) {
+        let previous = preferences.newsCount
+        if let value = Int(sender.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            preferences.newsCount = value
+        }
+        sender.stringValue = String(preferences.newsCount)
+        if preferences.newsCount != previous { loadProjectNews() }
     }
 
     @objc private func fpsLimitChanged() {
@@ -2858,6 +3483,7 @@ struct MCGLLauncherMain {
         let delegate = AppDelegate()
         application.delegate = delegate
         application.setActivationPolicy(.regular)
+        AppDelegate.installApplicationMenu(on: application)
         application.run()
     }
 }

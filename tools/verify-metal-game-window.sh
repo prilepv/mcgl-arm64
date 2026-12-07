@@ -17,7 +17,11 @@ profile="$work/profile"
 mkdir -p "$profile/bin" "$work/classes"
 ln -s "$resources/PortSupport/bin/natives" "$profile/bin/natives"
 printf 'Minecraft Galaxy ARM64 bootstrap lwjgl3-game-original-core-17\n' > "$profile/.arm64-port-version"
-"$jdk/bin/javac" --release 21 -cp "$resources/PortSupport/bin/lwjgl.jar" -d "$work/classes" \
+bindings="$resources/PortSupport/bin/lwjgl.jar"
+if [[ ${3:-} == --independent ]]; then
+    bindings="$resources/Bgfx/lwjgl.jar"
+fi
+"$jdk/bin/javac" --release 21 -cp "$bindings" -d "$work/classes" \
     "$root/tests/render/metal-game-launcher/"{DirectLauncher,MetalTextureUploadProbe,MetalSceneModelProbe,BgfxTurnStress}.java
 "$jdk/bin/jar" cf "$profile/mcgl-nativewindow-patch.jar" -C "$work/classes" .
 swiftc -module-cache-path "$work/modules" "$root/tests/lwjgl3/RuntimeHarness.swift" -o "$work/harness"

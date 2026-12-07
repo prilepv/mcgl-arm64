@@ -25,6 +25,10 @@ struct LauncherUITest {
         let resources = URL(fileURLWithPath: arguments[1], isDirectory: true)
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
+        AppDelegate.installApplicationMenu(on: app)
+        let quit = app.mainMenu?.items.first?.submenu?.items.first
+        precondition(quit?.action == #selector(NSApplication.terminate(_:)) && quit?.target === app)
+        precondition(quit?.keyEquivalent == "q" && quit?.keyEquivalentModifierMask == .command)
         let suite = "MCGLLauncherUITest.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -144,19 +148,71 @@ struct LauncherUITest {
         precondition(button("page-0").bounds.height >= 34, "The selected tab must fill the navigation bar")
         let longNotice = String(repeating: "Подробности о тестовом событии. ", count: 40)
         let fixture = """
-            <div class='blog'><div class='title'><a href='http://forum.mcgl.ru/blog/15'>Итоги тестового события</a></div><div>Результаты &amp; награды</div></div>
-            <table><tr><td><img src=":/new/icons/res/3.png"></td><td class="news-text"><div class="date">2026-09-21 </div><div>Объявление о тестовом событии.<br/>Подробности внутри. \(longNotice)</div></td></tr></table>
-            <table><tr><td><img src=":/new/icons/res/2.png"></td><td class="news-text"><div class="date">2026-09-13</div><div>Технические работы на тестовом сервере.</div></tr></table>
-            <table><tr><td><img src=':/new/icons/res/2.png'></td><td class='news-text'><div class='date'>2026-09-06</div><div>Обновление расписания.</div></td></tr></table>
-            <div class='blog'><div class='title'><a href='https://example.com/blog/9'>Чужая ссылка</a></div><div>Тест</div></div>
+            <div class="frame"><div style="padding: 5px;">2026-09-28 10:37:04</div><div id="text-571"><table><tr><td><img src="/img/twits/1.png"></td><td>Результаты &amp; награды</td></tr></table></div></div>
+            <div class="frame"><div style="padding: 5px;">2026-09-21 10:37:04</div><div id="text-570"><table><tr><td><img src="/img/twits/3.png"></td><td>Объявление о тестовом событии.<br/>Подробности внутри. \(longNotice)</td></tr></table></div></div>
+            <div class="frame"><div style="padding: 5px;">2026-09-13 10:37:04</div><div id="text-569"><table><tr><td><img src="/img/twits/1.png"></td><td>Технические работы на тестовом сервере.</td></tr></table></div></div>
+            <div class="frame"><div style="padding: 5px;">2026-09-06 10:37:04</div><div id="text-568"><table><tr><td><img src="/img/twits/1.png"></td><td>Обновление расписания.</td></tr></table></div></div>
             """
         let news = MCGLProjectNews.parse(Data(fixture.utf8))
-        precondition(news.count == 4 && news[0].link?.absoluteString == "https://forum.minecraft-galaxy.ru/blog/15")
+        precondition(news.count == 4 && news[0].date == "2026-09-28")
+        precondition(MCGLProjectNews.parse(Data(fixture.utf8), count: 2).count == 2)
+        let newsCount = descendants(settings).compactMap { $0 as? NSTextField }.first { $0.identifier?.rawValue == "newsCount" }!
+        precondition(newsCount.stringValue == "10")
         precondition(news[0].text == "Результаты & награды" && news[1].text.contains("событии. Подробности"))
+        let vkFixture = #"""
+            <script>window.cur.apiPrefetchCache = [
+              {"method":"users.get","response":[]},
+              {"method":"wall.get","response":{"items":[
+                {"owner_id":-23775954,"from_id":-23775954,"post_type":"post","id":82,"date":1795860000,"text":"Тестовый пост\nВторая строка","attachments":[
+                  {"type":"audio","audio":{"title":"Музыка","artist":"Исполнитель","duration":187,"url":"https://cs9.vkuseraudio.net/demo.mp3"}},
+                  {"type":"audio","audio":{"title":"Другой трек","duration":-1,"url":"https://cs9.vkuseraudio.net/audio_api_unavailable.mp3"}}
+                ]},
+                {"owner_id":-23775954,"from_id":-23775954,"post_type":"post","id":82,"date":1795860000,"text":"Дубликат"},
+                {"owner_id":-23775954,"from_id":-23775954,"post_type":"post","id":81,"date":1795860000,"text":"","attachments":[{"type":"photo","photo":{"sizes":[
+                  {"url":"https://sun1.userapi.com/small.jpg","width":240,"height":135},
+                  {"url":"https://sun1.userapi.com/full.jpg","width":1280,"height":720},
+                  {"url":"https://sun1.userapi.com.example.org/other.jpg","width":1600,"height":900}
+                ]}}]},
+                {"owner_id":-23775954,"from_id":4,"post_type":"post","id":80,"date":1795860000,"text":"Чужая публикация"},
+                {"owner_id":-23775954,"from_id":-23775954,"post_type":"post","id":79,"date":1795860000,"text":"Реклама","marked_as_ads":1},
+                {"owner_id":-2,"from_id":-2,"post_type":"post","id":78,"date":1795860000,"text":"Другая группа"}
+              ]}}
+            ]; window.apiPrefetchReadyResolve();
+            </script>
+            """#
+        let vkNews = MCGLProjectNews.parseVK(Data(vkFixture.utf8))
+        precondition(MCGLProjectNews.parseVK(Data(vkFixture.utf8), count: 1).count == 1)
+        precondition(vkNews.count == 2 && vkNews[0].link?.absoluteString == "https://vk.ru/wall-23775954_82")
+        precondition(vkNews[0].text == "Тестовый пост Вторая строка" && vkNews[0].date == "2026-11-28")
+        precondition(vkNews[0].vkPost?.heading == "Тестовый пост" && vkNews[0].vkPost?.body == "Тестовый пост\nВторая строка")
+        let tracks = vkNews[0].vkPost!.tracks
+        precondition(tracks.count == 2 && tracks[0].title == "Музыка" && tracks[0].artist == "Исполнитель")
+        precondition(tracks[0].duration == 187 && tracks[0].stream?.host == "cs9.vkuseraudio.net")
+        precondition(tracks[1].duration == nil && tracks[1].stream == nil)
+        precondition(vkNews[1].text == "Фото из сообщества" && vkNews[1].symbol == "photo")
+        precondition(vkNews[1].vkPost?.photos.map(\.absoluteString) == ["https://sun1.userapi.com/full.jpg"])
+        precondition(vkNews[1].vkPost?.thumbnail?.absoluteString == "https://sun1.userapi.com/small.jpg")
+        let detailFixture = """
+            <title>Заголовок &#33; | Project Galaxy | ВКонтакте</title>
+            <div id="post-23775954_81"><div id="replies-23775954_81">
+            <div class="reply_author"><a class="author" href="/example">Автор</a></div>
+            <div class="wall_reply_text">Привет&#33; <a href="https://example.org">Текст</a></div>
+            </div></div>
+            """
+        let detail = MCGLProjectNews.parseVKDetail(detailFixture.data(using: .windowsCP1251)!, postID: 81)
+        precondition(detail?.heading == "Заголовок !" && detail?.comments.count == 1)
+        precondition(detail?.comments.first?.author == "Автор" && detail?.comments.first?.text == "Привет! Текст")
+        precondition(MCGLProjectNews.parseVKDetail(Data(detailFixture.utf8), postID: 82) == nil)
+        precondition(MCGLProjectNews.parseVK(Data("<html>Войдите в аккаунт</html>".utf8)).isEmpty)
         delegate.previewProjectNewsForTesting([])
         precondition(descendants(main).compactMap { $0 as? NSTextField }
             .contains { $0.stringValue.contains("Новости временно недоступны") })
         let newsPanel = descendants(main).first { $0.identifier?.rawValue == "project-news" }!
+        let newsSources = descendants(newsPanel).compactMap { $0 as? NSSegmentedControl }.first!
+        precondition(newsSources.selectedSegment == 0 && newsSources.label(forSegment: 0) == "ВК")
+        precondition(newsSources.label(forSegment: 1) == "Форум")
+        let allNews = button("all-project-news")
+        precondition(allNews.toolTip?.contains("ВКонтакте") == true)
         let update = button("launcher-update")
         let github = button("launcher-github")
         let spinner = descendants(update).first { $0.identifier?.rawValue == "launcher-check-spinner" }!
@@ -197,6 +253,9 @@ struct LauncherUITest {
             precondition(newsPanel.frame == emptyFrame && newsPanel.frame.minY == main.bounds.minY)
             precondition(newsPanel.layer?.backgroundColor?.alpha == 1)
             precondition(main.bounds.contains(main.convert(newsPanel.bounds, from: newsPanel)))
+            let sourceFrame = newsPanel.convert(newsSources.bounds, from: newsSources)
+            precondition(newsPanel.bounds.contains(sourceFrame))
+            precondition(sourceFrame.maxX < newsPanel.convert(allNews.bounds, from: allNews).minX)
             for action in [update, github] {
                 let frame = main.convert(action.bounds, from: action)
                 precondition(frame.minY == newsPanel.frame.minY && frame.maxX < newsPanel.frame.minX)
@@ -208,6 +267,31 @@ struct LauncherUITest {
             precondition(rows.allSatisfy { newsPanel.bounds.contains(newsPanel.convert($0.bounds, from: $0)) })
             let lastRow = newsPanel.convert(rows[3].bounds, from: rows[3])
             precondition(abs(lastRow.minY - 15) <= 1, "The news well must end just below the last entry")
+            let scroll = descendants(newsPanel).compactMap { $0 as? NSScrollView }.first!
+            let document = scroll.documentView!
+            let windowSize = window.frame.size
+            for count in [10, 20] {
+                let feed = (0..<count).map { news[$0 % news.count] }
+                delegate.previewProjectNewsForTesting(feed)
+                root.layoutSubtreeIfNeeded()
+                let allRows = (document.subviews.first as! NSStackView).arrangedSubviews
+                precondition(allRows.count == count)
+                precondition(window.frame.size == windowSize && newsPanel.frame == emptyFrame,
+                             "A longer news feed must scroll within the same window")
+                let visible = scroll.documentVisibleRect
+                let fourth = document.convert(allRows[3].bounds, from: allRows[3])
+                let fifth = document.convert(allRows[4].bounds, from: allRows[4])
+                precondition(abs(visible.minY) <= 1 && abs(fourth.maxY - visible.maxY) <= 1)
+                precondition(fifth.minY >= visible.maxY)
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: document.bounds.height - visible.height))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                let bottom = document.convert(allRows[count - 1].bounds, from: allRows[count - 1])
+                precondition(abs(bottom.maxY - scroll.documentVisibleRect.maxY) <= 1,
+                             "The last news item should be reachable")
+            }
+            delegate.previewProjectNewsForTesting(news)
+            root.layoutSubtreeIfNeeded()
+            precondition(abs(scroll.documentVisibleRect.minY) <= 1)
             let effects = descendants(root).first { $0.identifier?.rawValue == "launcher-effects" }!
             delegate.previewMetalStarsForTesting(true)
             let card = effects.convert(metal.bounds, from: metal)
@@ -275,12 +359,13 @@ struct LauncherUITest {
                 window.setContentSize(window.contentMinSize)
                 root.layoutSubtreeIfNeeded()
                 let hint = descendants(settings).compactMap { $0 as? NSTextField }
-                    .first { $0.stringValue.hasPrefix("Настройки сохраняются") }!
+                    .first { $0.stringValue.hasPrefix("Игровые настройки") }!
                 let hintBounds = settings.convert(hint.bounds, from: hint)
                 precondition(window.frame.height == window.contentMinSize.height
                              && hintBounds.minY >= settings.bounds.minY && hintBounds.maxY <= settings.bounds.maxY,
                              "Settings must fit at minimum window height")
                 precondition(root.bounds.contains(root.convert(settings.bounds, from: settings)))
+                precondition(settings.bounds.contains(settings.convert(newsCount.bounds, from: newsCount)))
                 window.setContentSize(AppDelegate.windowSize)
                 root.layoutSubtreeIfNeeded()
             }

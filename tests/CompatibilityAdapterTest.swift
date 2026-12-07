@@ -31,7 +31,15 @@ import Foundation
         let first = try envelope(1)
         let second = try envelope(2)
         let store = MCGLCompatibilityAdapters(root: root, build: 264, runtimes: runtimes,
-            publisherKey: key.publicKey.rawRepresentation, transport: { _ in first })
+            publisherKey: key.publicKey.rawRepresentation, transport: { url in
+                let channel = MCGLCompatibilityAdapters.channel(for: runtimes)
+                precondition(url.path == "/prilepv/mcgl-arm64/compatibility/adapters/v1/core-17/\(channel)/latest.adapter")
+                precondition(channel != MCGLCompatibilityAdapters.channel(for: [
+                    "PortSupport/bin/lwjgl.jar": runtimes["PortSupport/bin/lwjgl.jar"]!,
+                    "Bgfx/lwjgl.jar": String(repeating: "d", count: 64)
+                ]))
+                return first
+            })
         let one = store.candidates(client: client, progress: { _ in }).first!
         try store.confirm(one)
         let update = MCGLCompatibilityAdapters(root: root, build: 264, runtimes: runtimes,

@@ -13,6 +13,20 @@ struct LauncherPreferencesTest {
         precondition(preferences.multicoreMemory)
         precondition(preferences.chunkVbo)
         precondition(!preferences.graphicsDiagnostics)
+        precondition(preferences.newsSource == .vk)
+        precondition(preferences.newsCount == 10)
+        preferences.newsCount = 17
+        precondition(MCGLLauncherPreferences(defaults: defaults).newsCount == 17)
+        preferences.newsCount = 300
+        precondition(preferences.newsCount == 20)
+        preferences.newsCount = 0
+        precondition(preferences.newsCount == 1)
+        preferences.newsAudioVolume = 0.25
+        precondition(MCGLLauncherPreferences(defaults: defaults).newsAudioVolume == 0.25)
+        preferences.newsSource = .forum
+        precondition(MCGLLauncherPreferences(defaults: defaults).newsSource == .forum)
+        defaults.set("unsupported", forKey: "MCGLNewsSource")
+        precondition(preferences.newsSource == .vk)
 
         preferences.maximumMemoryMB = 4096
         preferences.initialMemoryMB = 2048

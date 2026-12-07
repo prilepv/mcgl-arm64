@@ -67,13 +67,19 @@ final class MCGLCompatibilityAdapters {
         var rejected: [String: String] = [:]
     }
 
-    static let endpoint = URL(string: "https://raw.githubusercontent.com/prilepv/mcgl-arm64/compatibility/adapters/v1/core-17/latest.adapter")!
+    private static let endpoint = URL(string: "https://raw.githubusercontent.com/prilepv/mcgl-arm64/compatibility/adapters/v1/core-17/")!
     private let root: URL
     private let key: Data
     private let build: Int
     private let runtimes: [String: String]
     private let transport: (URL) throws -> Data
     private let fm = FileManager.default
+
+    static func channel(for runtimes: [String: String]) -> String {
+        let binding = runtimes.sorted { $0.key < $1.key }
+            .map { "\($0.key)=\($0.value)\n" }.joined()
+        return MCGLCompatibilityAdapter.hash(Data(binding.utf8))
+    }
 
     init(root: URL, build: Int, runtimes: [String: String], publisherKey: Data? = nil,
          transport: ((URL) throws -> Data)? = nil) {
@@ -129,7 +135,9 @@ final class MCGLCompatibilityAdapters {
         var downloaded: MCGLCompatibilityAdapter?
         progress("Проверка обновлений модуля совместимости…")
         do {
-            downloaded = try MCGLCompatibilityAdapter.decode(transport(Self.endpoint), key: key, build: build, runtimes: runtimes)
+            let url = Self.endpoint.appendingPathComponent(Self.channel(for: runtimes), isDirectory: true)
+                .appendingPathComponent("latest.adapter")
+            downloaded = try MCGLCompatibilityAdapter.decode(transport(url), key: key, build: build, runtimes: runtimes)
         } catch {
             progress("Обновление модуля совместимости недоступно: \(error.localizedDescription)")
         }
