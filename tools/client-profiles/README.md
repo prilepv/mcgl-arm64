@@ -3,13 +3,18 @@
 These are interoperability names, not redistributed client binaries. Obtain the
 official JARs separately. Never commit downloaded clients or local account data.
 
-The staging adapter accepts exactly these SHA-256 inputs:
+The launcher includes the following client profiles, identified by SHA-256.
 
 | Profile | SHA-256 of official `mcgl.jar` |
 | --- | --- |
 | Original 1.7.2 input | `d014597ec18c5cda9622b2e5964eb2871e04b3e267d944bbbbb06e7f31f08786` |
 | Updated client inspected 2026-10-12 | `be89b9beca87d446c67321f2d74881cc11146fc2c92703693de360729e204ede` |
 | Updated client inspected 2026-11-01 | `d1ab619cc51864fb9ee785b891b21a5ca46e18fd4a70668e2d0585f1824c0f05` |
+| Signed data pack for the client with forwarded startup messages | `b8debe70e7dd3a545bb20dc54d4c587e85964a41c2ebb8480033a461099d9842` |
+
+The signed pack contains a mapping for 2635 classes and 11 method aliases.
+See [compatibility checks](../../docs/COMPATIBILITY-PACKS.md) for the validation
+and local adaptation process.
 
 The updated input's official MD5 is `1ef465d610a107259ac7e3b23df9afd3`.
 The November input's MD5 is `93732530647cb0cbb1044aabc2ee4bb1`; its separate

@@ -344,6 +344,17 @@ public class GameRenderer {
     private void submit(GameGeometry geometry) {
         if(chunks!=null&&chunks.building())throw new IllegalStateException("Unexpected immediate/model geometry inside a terrain rebuild");
         if(geometry.mesh.indices().count()==0)return;
+        if ((geometry.attributeMask & 512) != 0 && compiling == null && raster.enabled(GameRasterState.LINE_STIPPLE)) {
+            MeshData dashed = GameLineStipple.split(geometry.mesh, state.matrices, raster.viewportWidth(),
+                    raster.viewportHeight(), raster.lineRepeat(), raster.linePattern());
+            if (dashed == null) return;
+            if (dashed != geometry.mesh) {
+                Mesh mesh = context.meshes().create("game/dashes", dashed, MeshPipeline.Usage.STREAM);
+                try { drawMesh(mesh, geometry.primitive, geometry.attributeMask, dashed); }
+                finally { mesh.close(); }
+                return;
+            }
+        }
         if(compiling==null&&!MetalGameTarget.independent()){Mesh reused=dynamicMeshes.acquire(geometry.mesh);if(reused!=null){drawMesh(reused,geometry.primitive,geometry.attributeMask,geometry.mesh);return;}}
         if (compiling != null && compiling.mergeGeometry && GameModelBatch.eligible(geometry)) {
             if (compiling.pendingGeometry == null || !compiling.pendingGeometry.append(geometry)) {
@@ -553,8 +564,8 @@ public class GameRenderer {
             default:try{return GameRasterState.enableGroup(capability);}catch(IllegalArgumentException unsupported){return -1;}
         }
     }
-    public boolean glIsEnabled(int capability){outsideBegin();if(GameRenderState.materialCapability(capability))return state.enabled(capability);flushExternal();return GL11C.glIsEnabled(capability);}
-    public boolean glGetBoolean(int parameter){outsideBegin();if(GameRenderState.materialCapability(parameter))return state.enabled(parameter);flushExternal();return GL11C.glGetBoolean(parameter);}
+    public boolean glIsEnabled(int capability){outsideBegin();if(capability==GameRasterState.LINE_STIPPLE)return raster.enabled(capability);if(GameRenderState.materialCapability(capability))return state.enabled(capability);flushExternal();return GL11C.glIsEnabled(capability);}
+    public boolean glGetBoolean(int parameter){outsideBegin();if(parameter==GameRasterState.LINE_STIPPLE)return raster.enabled(parameter);if(GameRenderState.materialCapability(parameter))return state.enabled(parameter);flushExternal();return GL11C.glGetBoolean(parameter);}
     public void glAlphaFunc(int function,float reference){if(record(()->glAlphaFunc(function,reference)))return;state.alpha(function,reference);}
     public void glShadeModel(int mode){if(record(()->glShadeModel(mode)))return;state.shade(mode);}
     public void glColorMaterial(int face,int mode){if(record(()->glColorMaterial(face,mode)))return;state.colorMaterial(face,mode);}
@@ -644,6 +655,10 @@ public class GameRenderer {
     public void glCullFace(int value){if(record(()->glCullFace(value)))return;raster.set("cullFace",8,()->GL11C.glCullFace(value));}
     public void glFrontFace(int value){if(record(()->glFrontFace(value)))return;raster.set("frontFace",8,()->GL11C.glFrontFace(value));}
     public void glPolygonOffset(float factor,float units){if(record(()->glPolygonOffset(factor,units)))return;raster.set("polygonOffset",8,()->GL11C.glPolygonOffset(factor,units));}
+    public void glLineStipple(int factor, short pattern) {
+        if (record(() -> glLineStipple(factor, pattern))) return;
+        raster.lineStipple(factor, pattern);
+    }
     public void glLineWidth(float value){if(record(()->glLineWidth(value)))return;raster.lineWidth(value);}
     public void glViewport(int x,int y,int w,int h){if(record(()->glViewport(x,y,w,h)))return;raster.viewport(x,y,w,h);}
     public void glStencilFunc(int function,int ref,int mask){if(record(()->glStencilFunc(function,ref,mask)))return;raster.set("stencilFunc",0x400,()->GL11C.glStencilFunc(function,ref,mask));}

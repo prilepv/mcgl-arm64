@@ -983,10 +983,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var newsSourceControl: NSSegmentedControl!
     private var allNewsButton: NSButton!
     private var newsItems: [MCGLProjectNews] = []
-    private var newsTask: URLSessionDataTask?
+    private var newsTask: MCGLProjectNews.FeedRequest?
+    private var newsRefreshButton: GalaxyButton!
+    private var nextNewsRefresh: Date?
+    private var newsTimer: Timer?
     private var newsRequest: UUID?
     private var newsThumbnailTasks: [URLSessionDataTask] = []
     private var vkPostSheet: VKPostSheet?
+    private let snowfall = GalaxySnowfall()
+    private let winterTrim = GalaxyWinterTrim()
     private var rendererButtons: [MCGLRenderer: GalaxyContentButton] = [:]
     private var launchState: MCGLLaunchState = .ready {
         didSet { refreshLaunchButton() }
@@ -1016,6 +1021,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildWindow()
+        NotificationCenter.default.addObserver(self, selector: #selector(accessibilityDisplayChanged(_:)),
+            name: .NSProcessInfoPowerStateDidChange, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(accessibilityDisplayChanged(_:)),
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         appendLog("Minecraft Galaxy ARM64 Bootstrap \(MCGLLauncherUpdater.currentVersion) готов к запуску.")
@@ -1049,13 +1056,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { !installingLauncherUpdate }
 
-    func windowDidBecomeKey(_ notification: Notification) { updateMetalStars() }
-    func windowDidResignKey(_ notification: Notification) { updateMetalStars() }
-    func windowDidChangeOcclusionState(_ notification: Notification) { updateMetalStars() }
+    func windowDidBecomeKey(_ notification: Notification) { updateLauncherEffects() }
+    func windowDidResignKey(_ notification: Notification) { updateLauncherEffects() }
+    func windowDidChangeOcclusionState(_ notification: Notification) { updateLauncherEffects() }
     func windowDidResize(_ notification: Notification) {
+        winterTrim.needsDisplay = true
         guard window.isKeyWindow else { return }
         window.contentView?.layoutSubtreeIfNeeded()
-        updateMetalStars()
+        updateLauncherEffects()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -1065,6 +1073,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             gameApplication.terminate()
         }
         cleanupTransport()
+        nextNewsRefresh = nil
+        newsTimer?.invalidate()
         newsRequest = nil
         newsTask?.cancel()
         newsThumbnailTasks.forEach { $0.cancel() }
@@ -1093,6 +1103,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             artwork: NSImage(contentsOf: resourcesRoot.appendingPathComponent("launcher-background.png")))
         content.appearance = NSAppearance(named: .darkAqua)
         window.contentView = content
+        snowfall.identifier = NSUserInterfaceItemIdentifier("winter-snow")
+        snowfall.wantsLayer = true
+        snowfall.frame = content.bounds
+        snowfall.autoresizingMask = [.width, .height]
+        content.addSubview(snowfall)
 
         let icon = NSImageView()
         icon.image = NSImage(contentsOf: resourcesRoot.appendingPathComponent("app-icon-symbol.png"))
@@ -1166,6 +1181,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         for button in tabs.arrangedSubviews {
             button.heightAnchor.constraint(equalTo: tabs.heightAnchor).isActive = true
         }
+        winterTrim.identifier = NSUserInterfaceItemIdentifier("winter-trim")
+        winterTrim.frame = content.bounds
+        winterTrim.autoresizingMask = [.width, .height]
+        content.addSubview(winterTrim, positioned: .above, relativeTo: tabView)
         let effects = GalaxyEffectsOverlay(frame: content.bounds)
         effects.identifier = NSUserInterfaceItemIdentifier("launcher-effects")
         effects.wantsLayer = true
@@ -1371,7 +1390,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         launchButton.isEnabled = launchState.isActionEnabled && !installingLauncherUpdate
         refreshRendererButtons()
         let isPlayPage = tabView.selectedTabViewItem?.identifier as? String == "play"
-        updateMetalStars()
+        updateLauncherEffects()
         let acceptsReturn = isPlayPage && openPanel == nil && launchState.acceptsReturn && !installingLauncherUpdate
         launchButton.keyEquivalent = acceptsReturn ? "\r" : ""
         window.defaultButtonCell = acceptsReturn ? launchButton.cell as? NSButtonCell : nil
@@ -1379,14 +1398,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         refreshAccountControls()
     }
 
-    @objc private func accessibilityDisplayChanged(_ notification: Notification) { updateMetalStars() }
+    @objc private func accessibilityDisplayChanged(_ notification: Notification) { updateLauncherEffects() }
 
-    private func updateMetalStars() {
-        guard let metal = rendererButtons[.metal] as? GalaxyMetalButton else { return }
-        metal.setStarsActive(metal.isEnabled && window.isKeyWindow && window.occlusionState.contains(.visible)
-                             && !window.isMiniaturized
-                             && openPanel == nil && tabView.selectedTabViewItem === pages[0]
-                             && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    @objc private func winterDecorChanged(_ sender: NSButton) {
+        preferences.winterDecor = sender.state == .on
+        updateLauncherEffects()
+    }
+
+    private func updateLauncherEffects() {
+        guard let window, let tabView, let home = pages[0] else { return }
+        let onHome = tabView.selectedTabViewItem === home
+        scheduleNewsRefresh()
+        winterTrim.isHidden = !preferences.winterDecor
+        winterTrim.showsSnowCaps = onHome
+        let animate = onHome && launchState == .ready && !installingLauncherUpdate
+            && openPanel == nil && window.isKeyWindow && window.occlusionState.contains(.visible)
+            && !window.isMiniaturized && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            && !ProcessInfo.processInfo.isLowPowerModeEnabled
+        snowfall.running = animate && !winterTrim.isHidden
+        if let metal = rendererButtons[.metal] as? GalaxyMetalButton {
+            metal.setStarsActive(animate && metal.isEnabled)
+        }
     }
 
 #if MCGL_LAUNCHER_TEST
@@ -1461,6 +1493,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         collapsedLaunchStatus = statusLabel.heightAnchor.constraint(equalToConstant: 0)
         setLaunchStatus("Готов к запуску")
         let news = makeNewsPanel()
+        winterTrim.graphics = rendererPanel
+        winterTrim.news = news
+        winterTrim.play = launchButton
         let launcherActions = makeLauncherActions()
         add([rendererPanel, edition, hero, description, launchButton, versionCard, statusLabel, news, launcherActions], to: page)
         NSLayoutConstraint.activate([
@@ -1530,6 +1565,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         sources.identifier = NSUserInterfaceItemIdentifier("project-news-source")
         sources.setAccessibilityLabel("Источник новостей")
         newsSourceControl = sources
+        let refresh = actionButton("", symbol: "arrow.clockwise", action: #selector(refreshNews))
+        refresh.identifier = NSUserInterfaceItemIdentifier("refresh-project-news")
+        refresh.setAccessibilityLabel("Обновить новости")
+        refresh.toolTip = "Обновить новости"
+        newsRefreshButton = refresh
         let all = actionButton("Все новости", symbol: "arrow.up.right", action: #selector(openAllNews))
         all.identifier = NSUserInterfaceItemIdentifier("all-project-news")
         allNewsButton = all
@@ -1552,7 +1592,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let fitViewport = document.heightAnchor.constraint(equalTo: scroll.contentView.heightAnchor)
         fitViewport.priority = .defaultHigh
         newsDocumentFitsViewport = fitViewport
-        add([tile, heading, sources, all, well], to: panel)
+        add([tile, heading, sources, refresh, all, well], to: panel)
         add([scroll], to: well)
         add([icon], to: tile)
         add([newsRows], to: document)
@@ -1568,7 +1608,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             heading.leadingAnchor.constraint(equalTo: tile.trailingAnchor, constant: 9),
             heading.trailingAnchor.constraint(lessThanOrEqualTo: sources.leadingAnchor, constant: -10),
             heading.centerYAnchor.constraint(equalTo: all.centerYAnchor),
-            sources.trailingAnchor.constraint(equalTo: all.leadingAnchor, constant: -8),
+            sources.trailingAnchor.constraint(equalTo: refresh.leadingAnchor, constant: -8),
+            refresh.trailingAnchor.constraint(equalTo: all.leadingAnchor, constant: -8),
+            refresh.centerYAnchor.constraint(equalTo: all.centerYAnchor),
+            refresh.widthAnchor.constraint(equalToConstant: 32),
+            refresh.heightAnchor.constraint(equalTo: refresh.widthAnchor),
             sources.centerYAnchor.constraint(equalTo: all.centerYAnchor),
             sources.widthAnchor.constraint(equalToConstant: 112),
             all.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -13),
@@ -1610,17 +1654,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         loadProjectNews()
     }
 
-    private func loadProjectNews() {
+    @objc private func refreshNews() {
+        guard newsTask == nil else { return }
+        loadProjectNews(keepRows: true)
+    }
+
+    // One wake-up only while the launcher is active. An overdue feed is
+    // refreshed when the user returns to the home page after playing.
+    private func scheduleNewsRefresh() {
+        newsTimer?.invalidate()
+        newsTimer = nil
+        guard let nextNewsRefresh, newsTask == nil, window.isKeyWindow,
+              window.occlusionState.contains(.visible), !window.isMiniaturized,
+              tabView.selectedTabViewItem === pages[0], openPanel == nil,
+              launchState == .ready, !installingLauncherUpdate else { return }
+        let delay = max(0.1, nextNewsRefresh.timeIntervalSinceNow)
+        newsTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            self?.refreshNews()
+        }
+        newsTimer?.tolerance = min(15, delay / 10)
+    }
+
+    private func loadProjectNews(keepRows: Bool = false) {
         updateNewsSourceControls()
+        newsTimer?.invalidate()
+        nextNewsRefresh = nil
         newsTask?.cancel()
-        showProjectNews([], loading: true)
+        newsRefreshButton.isEnabled = false
+        newsRefreshButton.toolTip = "Обновляем новости…"
+        if !keepRows || newsItems.isEmpty { showProjectNews([], loading: true) }
         let request = UUID()
         newsRequest = request
         newsTask = MCGLProjectNews.fetch(preferences.newsSource, count: preferences.newsCount) { [weak self] items in
             guard let self, self.newsRequest == request else { return }
             self.newsRequest = nil
             self.newsTask = nil
-            self.showProjectNews(items)
+            self.newsRefreshButton.isEnabled = true
+            self.newsRefreshButton.toolTip = items.isEmpty ? "Не удалось обновить новости. Повторить" : "Обновить новости"
+            self.newsRefreshButton.symbol = items.isEmpty ? "exclamationmark.circle" : "arrow.clockwise"
+            self.newsRefreshButton.needsDisplay = true
+            self.nextNewsRefresh = Date(timeIntervalSinceNow: items.isEmpty ? 120 : 600)
+            self.scheduleNewsRefresh()
+            if items.isEmpty && !self.newsItems.isEmpty { return }
+            // Keep the scroll position and thumbnails when only detail data changed.
+            if !items.isEmpty && self.newsItems.elementsEqual(items, by: {
+                $0.link == $1.link && $0.text == $1.text && $0.date == $1.date &&
+                $0.vkPost?.thumbnail?.path == $1.vkPost?.thumbnail?.path
+            }) {
+                self.newsItems = items
+            } else {
+                self.showProjectNews(items)
+            }
         }
     }
 
@@ -2279,6 +2363,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private func makeSettingsPanel() -> NSView {
         let page = NSView()
         let heading = label("Настройки", size: 21, weight: .semibold)
+        let winter = GalaxyInteractiveButton(checkboxWithTitle: "Зимнее оформление", target: self,
+                                             action: #selector(winterDecorChanged(_:)))
+        winter.identifier = NSUserInterfaceItemIdentifier("winterDecor")
+        winter.state = preferences.winterDecor ? .on : .off
+        winter.toolTip = "Гирлянда и снег на главной. Снегопад останавливается во время игры и при экономии энергии."
+        styleCheckbox(winter)
+        add([heading, winter], to: page)
+        NSLayoutConstraint.activate([
+            winter.trailingAnchor.constraint(equalTo: page.trailingAnchor),
+            winter.centerYAnchor.constraint(equalTo: heading.centerYAnchor)
+        ])
         let memoryCard = makeCardView()
         let performanceCard = makeCardView()
         let newsCard = makeCardView()
@@ -2303,7 +2398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         memoryRow.spacing = 24
         let memoryHint = note("Начальный объём (Xms) и предел роста (Xmx) для Java.")
         let memoryStack = verticalStack([memoryTitle, memoryRow, memoryHint], spacing: 11)
-        add([heading, memoryCard, performanceCard], to: page)
+        add([memoryCard, performanceCard], to: page)
         pin(memoryStack, inside: memoryCard, inset: 16)
         memoryRow.widthAnchor.constraint(equalTo: memoryStack.widthAnchor).isActive = true
         memoryHint.widthAnchor.constraint(equalTo: memoryStack.widthAnchor).isActive = true
@@ -3446,6 +3541,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let idle = message == "Готов к запуску"
         statusLabel.isHidden = idle
         collapsedLaunchStatus.isActive = idle
+        winterTrim.needsDisplay = true
     }
 
     private func appendLog(_ message: String) {

@@ -44,25 +44,54 @@ struct MCGLProjectNews {
     static let allNews = URL(string: "https://forum.minecraft-galaxy.ru/lastevents/")!
     private static let forum = "forum.minecraft-galaxy.ru"
     private static let vkOwner = -23775954
-    private static let extendedWall = URL(string: "https://vk.ru/wall\(vkOwner)?offset=0")!
+    private static let vkWall = URL(string: "https://vk.ru/wall\(vkOwner)")!
+    private static let compactWall = URL(string: "https://vk.ru/wall\(vkOwner)?offset=0")!
     private static let forumLimit = 128 * 1024
     private static let vkLimit = 2 * 1024 * 1024
     private static let extendedWallLimit = 4 * 1024 * 1024
     private static let vkAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15"
 
-    static func fetch(_ source: MCGLNewsSource, count: Int = MCGLLauncherPreferences.defaultNewsCount,
-                      completion: @escaping ([MCGLProjectNews]) -> Void) -> URLSessionDataTask {
-        let extended = source == .vk && count > MCGLLauncherPreferences.defaultNewsCount
-        let url = extended ? extendedWall : source.allNews
-        let limit = source == .vk ? (extended ? extendedWallLimit : vkLimit) : forumLimit
-        return fetchData(url, agent: source == .vk ? vkAgent : "Minecraft-Launcher 2.0",
-                         limit: limit, mimePrefix: "text/html",
-                         accepts: { address in
-            source == .vk ? isVKPage(address, path: url.path) : address.host == forum && address.path == url.path
-        }) { data in
-            let items = data.map { source == .vk ? parseVK($0, count: count) : parse($0, count: count) } ?? []
-            DispatchQueue.main.async { completion(items) }
+    // One cancellation covers all attempts. Only touch this state on the main queue.
+    final class FeedRequest {
+        fileprivate var task: URLSessionDataTask?
+        func cancel() {
+            task?.cancel()
+            task = nil
         }
+    }
+
+    static func feedURLs(_ source: MCGLNewsSource, count: Int) -> [URL] {
+        guard source == .vk else { return [source.allNews] }
+        // The community landing page may contain only group metadata. The compact
+        // wall returns ten posts, even when VK receives a larger offset.
+        return count <= 10 ? [compactWall, vkWall, source.allNews] : [vkWall, compactWall, source.allNews]
+    }
+
+    static func fetch(_ source: MCGLNewsSource, count: Int = MCGLLauncherPreferences.defaultNewsCount,
+                      completion: @escaping ([MCGLProjectNews]) -> Void) -> FeedRequest {
+        let request = FeedRequest()
+        let urls = feedURLs(source, count: count)
+        func load(_ index: Int) {
+            let url = urls[index]
+            request.task = fetchData(url, agent: source == .vk ? vkAgent : "Minecraft-Launcher 2.0",
+                                     limit: source == .vk ? extendedWallLimit : forumLimit,
+                                     mimePrefix: "text/html", accepts: { address in
+                source == .vk ? isVKPage(address, path: url.path) : address.host == forum && address.path == url.path
+            }) { data in
+                let items = data.map { source == .vk ? parseVK($0, count: count) : parse($0, count: count) } ?? []
+                DispatchQueue.main.async {
+                    guard request.task != nil else { return }
+                    request.task = nil
+                    if items.isEmpty && index + 1 < urls.count {
+                        load(index + 1)
+                    } else {
+                        completion(items)
+                    }
+                }
+            }
+        }
+        load(0)
+        return request
     }
 
     static func fetchVKDetail(_ post: VKPost, completion: @escaping (VKDetail?) -> Void) -> URLSessionDataTask {
@@ -92,7 +121,7 @@ struct MCGLProjectNews {
 
     private static func fetchData(_ url: URL, agent: String, limit: Int, mimePrefix: String,
                                   accepts: @escaping (URL) -> Bool, completion: @escaping (Data?) -> Void) -> URLSessionDataTask {
-        var request = URLRequest(url: url, timeoutInterval: 10)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         request.setValue(agent, forHTTPHeaderField: "User-Agent")
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
@@ -171,7 +200,8 @@ struct MCGLProjectNews {
             let posts = entries.filter { $0["method"] as? String == "wall.get" }.flatMap { entry in
                 (entry["response"] as? [String: Any])?["items"] as? [Any] ?? []
             }
-            return vkItems(posts, count: count)
+            let items = vkItems(posts, count: count)
+            if !items.isEmpty { return items }
         }
         // On the public wall archive the same post data is in the HTML widget's JSON attribute.
         let posts = matches(#"data-exec="(\{&quot;PostContentContainer[^"]*)""#, in: html).compactMap { fields -> [String: Any]? in
@@ -190,8 +220,12 @@ struct MCGLProjectNews {
         date.dateFormat = "yyyy-MM-dd"
         var seen = Set<Int>()
         var result: [MCGLProjectNews] = []
-        for raw in posts {
-            guard let post = raw as? [String: Any], post["owner_id"] as? Int == vkOwner, post["from_id"] as? Int == vkOwner,
+        // VK puts a pinned entry first, even if it is weeks old.
+        let ordered = posts.compactMap { $0 as? [String: Any] }.sorted {
+            ($0["date"] as? Int ?? 0) > ($1["date"] as? Int ?? 0)
+        }
+        for post in ordered {
+            guard post["owner_id"] as? Int == vkOwner, post["from_id"] as? Int == vkOwner,
                   post["post_type"] as? String == "post", post["marked_as_ads"] as? Int != 1,
                   let id = post["id"] as? Int, id > 0, !seen.contains(id),
                   let timestamp = post["date"] as? Int, timestamp > 0,

@@ -37,6 +37,7 @@ public final class BridgeDispatchTest {
         });
         Object key = new Object(); RenderContext context = device.attach(key, false, () -> {});
         URL[] urls = {Paths.get(args[2]).toUri().toURL(), Paths.get(args[1]).toUri().toURL()};
+        Collection<RenderCommandSpec> commands = RenderCommandSpec.read(Paths.get(args[0])).values();
         try (URLClassLoader loader = new URLClassLoader(urls, BridgeDispatchTest.class.getClassLoader()) {
             @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
                 if (name.equals("local.mcgl.render.RenderSystem") || name.startsWith("local.mcgl.render.legacy.")) {
@@ -52,7 +53,6 @@ public final class BridgeDispatchTest {
         }) {
             Class<?> root = Class.forName("local.mcgl.render.RenderSystem", true, loader);
             root.getField("target").set(null, context.commands());
-            Collection<RenderCommandSpec> commands = RenderCommandSpec.read(Paths.get(args[0])).values();
             for (RenderCommandSpec command : commands) {
                 expected = command; expectedArguments = values(command.arguments); expectedResult = value(command.result);
                 Method method = method(loader, command);
@@ -82,7 +82,7 @@ public final class BridgeDispatchTest {
             check(invocations == before, "all detached adapters rejected before backend call");
             device.destroy(key);
         }
-        System.out.println("RENDER_BRIDGE_DISPATCH_PASS checks=" + checks + " commands=179 exact-signatures/arguments/returns/buffers/guards/exceptions/no-native");
+        System.out.println("RENDER_BRIDGE_DISPATCH_PASS checks=" + checks + " commands=" + commands.size() + " exact-signatures/arguments/returns/buffers/guards/exceptions/no-native");
     }
     private static Method method(ClassLoader loader, RenderCommandSpec command) throws Exception {
         Class<?>[] types = new Class<?>[command.arguments.length];

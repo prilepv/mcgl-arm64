@@ -6,7 +6,25 @@ final class MCGLInstaller {
     private struct ManifestEntry {
         let md5: String
         let path: String
+
+        var isClientFile: Bool {
+            // This empty mirror-side staging file is listed in the known manifest.
+            path != "version.md5" && (path != ".version.md5.xTXIzX" || md5 != "d41d8cd98f00b204e9800998ecf8427e")
+        }
     }
+
+    struct MirrorHTTPError: LocalizedError {
+        let status: Int
+        let path: String
+
+        var errorDescription: String? { "зеркало вернуло HTTP \(status) для \(path)" }
+    }
+
+    // Exact, previously verified mirror pairs for first installs during version.md5 outages.
+    private static let knownLists = [
+        "c15ed305499501207b76e2eed87583d083ccd48f5fa3d26130bab8d2249aae4c": "ca3d9acf145b357b11cd82b3a9ffb961",
+        "e47f75befd01a1ec8c973a09013b8b8e0858ad3ca973cd84c26d1c169cc8ef23": "ded503827bd0989955426dec4249de22"
+    ]
 
     private let fileManager = FileManager.default
     private let supportRootURL: URL
@@ -100,10 +118,12 @@ final class MCGLInstaller {
         try? adoptPreviouslyPreparedClient()
         progress("Получение официального списка файлов MCGL…")
         let manifestData: Data, versionData: Data, preferredMirrors: [URL]
-        do { (manifestData, versionData, preferredMirrors) = try fetchVerifiedManifest() }
+        do {
+            (manifestData, versionData, preferredMirrors) = try fetchVerifiedManifest(progress: progress,
+                fetch: fetch(relativePath:from:))
+        }
         catch { throw Self.compatibilityUnavailable("не удалось проверить обновления MCGL: \(error.localizedDescription)") }
-        let entries = try parseManifest(manifestData)
-            .filter { $0.path != "version.md5" }
+        let entries = try parseManifest(manifestData).filter(\.isClientFile)
         guard !entries.isEmpty else {
             throw installerError("официальный список файлов пуст")
         }
@@ -112,7 +132,7 @@ final class MCGLInstaller {
         let previousManifestURL = gameDirectoryURL.appendingPathComponent("update_f.lst")
         let previousManifestData = try? Data(contentsOf: previousManifestURL)
         let previousEntries = previousManifestData
-            .flatMap { try? parseManifest($0) } ?? []
+            .flatMap { try? parseManifest($0).filter(\.isClientFile) } ?? []
         let previousByPath = Dictionary(
             uniqueKeysWithValues: previousEntries.map { ($0.path, $0.md5) })
         let currentByPath = Dictionary(
@@ -125,7 +145,8 @@ final class MCGLInstaller {
         let sameOfficialClient = previousByPath["bin/mcgl.jar"] == currentByPath["bin/mcgl.jar"]
         let adapters = compatibilityAdapters(client: sameOfficialClient ? installedAdapter?.client : nil, progress: progress)
         let desiredAdapter = adapters.first?.identity ?? bundledAdapterIdentity
-        let needsPortRefresh = installedMarker != portMarker || !canLaunchSavedClient() || installedAdapter?.identity != desiredAdapter
+        let savedClientMatchesPort = installedMarker == portMarker && canLaunchSavedClient()
+        let needsPortRefresh = !savedClientMatchesPort || installedAdapter?.identity != desiredAdapter
         let needsReference = !fileManager.fileExists(atPath: officialReference.path)
         let portOwnedPaths = try portSupportPaths()
 
@@ -184,6 +205,11 @@ final class MCGLInstaller {
                              mirrors: preferredMirrors,
                              progress: progress)
             } catch {
+                if savedClientMatchesPort, previousManifestData == manifestData, localVersionData == versionData,
+                   entriesToDownload.allSatisfy({ $0.path == "bin/mcgl.jar" || $0.path == "bin/lwjgl_util.jar" }) {
+                    progress("Повторную подготовку клиента отложили: \(error.localizedDescription). Запускается проверенная установленная копия MCGL.")
+                    return
+                }
                 throw Self.compatibilityUnavailable("не удалось загрузить обновление MCGL: \(error.localizedDescription). Установленный клиент и настройки не изменены.")
             }
         }
@@ -425,12 +451,22 @@ final class MCGLInstaller {
         }
     }
 
-    private func fetchVerifiedManifest() throws -> (Data, Data, [URL]) {
+    func fetchVerifiedManifest(progress: (String) -> Void, fetch: (String, URL) throws -> Data) throws -> (Data, Data, [URL]) {
         var lastError: Error?
-        for (index, mirror) in mirrors.enumerated() {
+        var blockedVersionMirrors: [URL] = []
+        func preferredMirrors(_ first: URL) -> [URL] {
+            [first] + mirrors.filter { $0 != first }
+        }
+        for mirror in mirrors {
             do {
-                let versionData = try fetch(relativePath: "version.md5", from: mirror)
-                let manifestData = try fetch(relativePath: "update.lst", from: mirror)
+                let versionData: Data
+                do {
+                    versionData = try fetch("version.md5", mirror)
+                } catch let error as MirrorHTTPError where error.status == 403 {
+                    blockedVersionMirrors.append(mirror)
+                    throw error
+                }
+                let manifestData = try fetch("update.lst", mirror)
                 guard let versionText = String(data: versionData, encoding: .utf8),
                       let expectedMD5 = firstMD5(in: versionText) else {
                     throw installerError("зеркало вернуло некорректный version.md5")
@@ -438,16 +474,35 @@ final class MCGLInstaller {
                 guard md5(manifestData) == expectedMD5 else {
                     throw installerError("контрольная сумма официального update.lst не совпала")
                 }
-                var preferred = [mirror]
-                preferred.append(contentsOf: mirrors.enumerated()
-                    .filter { $0.offset != index }
-                    .map { $0.element })
-                return (manifestData, versionData, preferred)
+                return (manifestData, versionData, preferredMirrors(mirror))
+            } catch {
+                lastError = error
+            }
+        }
+        for mirror in blockedVersionMirrors {
+            do {
+                let manifestData = try fetch("update.lst", mirror)
+                guard let versionData = verifiedVersion(for: manifestData) else {
+                    throw installerError("зеркало вернуло HTTP 403 для version.md5, а update.lst не совпал с проверенным списком MCGL")
+                }
+                progress("Зеркало вернуло HTTP 403 для version.md5. Список update.lst совпал с проверенным списком MCGL.")
+                return (manifestData, versionData, preferredMirrors(mirror))
             } catch {
                 lastError = error
             }
         }
         throw lastError ?? installerError("официальные зеркала MCGL недоступны")
+    }
+
+    private func verifiedVersion(for manifest: Data) -> Data? {
+        if let digest = Self.knownLists[MCGLCompatibilityAdapter.hash(manifest)] {
+            return Data("\(digest)  update.lst\n".utf8)
+        }
+        guard let savedManifest = try? Data(contentsOf: savedFile("update_f.lst")), savedManifest == manifest,
+              let savedVersion = try? Data(contentsOf: savedFile("version.md5")),
+              let versionText = String(data: savedVersion, encoding: .utf8),
+              firstMD5(in: versionText) == md5(manifest), canLaunchSavedClient() else { return nil }
+        return savedVersion
     }
 
     private func parseManifest(_ data: Data) throws -> [ManifestEntry] {
@@ -593,8 +648,7 @@ final class MCGLInstaller {
                   response.statusCode == 200,
                   let data else {
                 let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-                result = .failure(self.installerError(
-                    "зеркало вернуло HTTP \(code) для \(displayPath)"))
+                result = .failure(MirrorHTTPError(status: code, path: displayPath))
                 return
             }
             result = .success(data)
@@ -700,15 +754,25 @@ final class MCGLInstaller {
             if adapterStore == nil {
                 let resources = bundledPatchToolsURL.deletingLastPathComponent()
                 var runtimes: [String: String] = [:]
-                for name in ["PortSupport/bin/lwjgl.jar", "Bgfx/lwjgl.jar"] {
+                for name in MCGLCompatibilityAdapter.runtimePaths {
                     runtimes[name] = try Self.sha256File(resources.appendingPathComponent(name))
                 }
                 let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "264") ?? 264
-                let channel = MCGLCompatibilityAdapters.channel(for: runtimes)
-                let cache = supportRootURL.appendingPathComponent("Compatibility/Adapters/core-17")
-                    .appendingPathComponent(channel, isDirectory: true)
+                let adapterCache = supportRootURL.appendingPathComponent("Compatibility/Adapters")
+                let legacyCache = adapterCache.appendingPathComponent("core-17")
+                    .appendingPathComponent(MCGLCompatibilityAdapters.channel(for: runtimes), isDirectory: true)
+                var interfaces: [String: String]?
+                var cache = legacyCache
+                do {
+                    let binding = try MCGLCompatibilityAdapter.runtimeInterfaces(in: resources, java: javaExecutableURL)
+                    interfaces = binding
+                    cache = adapterCache.appendingPathComponent("v2/core-17")
+                        .appendingPathComponent(MCGLCompatibilityAdapters.channel(for: binding), isDirectory: true)
+                } catch {
+                    progress("Не удалось определить интерфейс библиотек. Проверка модуля по контрольным суммам файлов.")
+                }
                 adapterStore = MCGLCompatibilityAdapters(root: cache,
-                    build: build, runtimes: runtimes)
+                    build: build, runtimes: runtimes, interfaces: interfaces, legacyRoot: interfaces != nil ? legacyCache : nil)
             }
             let result = adapterStore?.candidates(client: client, progress: progress) ?? []
             availableAdapters = result
@@ -814,6 +878,7 @@ final class MCGLInstaller {
         defer { activeCompatibilityPack = nil }
         let requiresPack = try needsSignedPack(original, classpath: classpath)
         let packs = MCGLCompatibilityPacks(cache: supportRootURL.appendingPathComponent("Compatibility/core-17"),
+                                           bundled: bundledPatchToolsURL.appendingPathComponent("client-profiles"),
                                            transport: packTransport)
         var compare: ((String, URL) throws -> Void)?
         if requiresPack {
@@ -831,7 +896,7 @@ final class MCGLInstaller {
                 progress("Подписанный пакет недоступен. Проверка локальной совместимости MCGL…")
                 do {
                     compare = try prepareLocalCompatibility(original: original, gameRoot: gameRoot,
-                                                            work: workURL, classpath: classpath, packs: packs)
+                                                            work: workURL, classpath: classpath, packs: packs, progress: progress)
                 } catch {
                     progress("Локальная совместимость MCGL: \(error.localizedDescription)")
                     throw Self.compatibilityUnavailable("эту версию MCGL не удалось адаптировать автоматически. Для неё потребуется пакет совместимости. Установленный клиент и настройки не изменены.")
@@ -842,7 +907,9 @@ final class MCGLInstaller {
             _ = try runProcess(executable: javaExecutableURL, arguments: [
                 "-cp", classpath, "MCGLClientCompatibility", "normalize", original.path, gameJar.path
             ])
+            progress("Проверка структуры экрана загрузки и игрового окна…")
             try patchClient(in: gameRoot)
+            progress("Подготовка графики и проверка команд рендера…")
             try adaptLWJGL(in: gameRoot, compare: compare)
             _ = try runProcess(executable: javaExecutableURL, arguments: [
                 "-cp", classpath, "MCGLClientCompatibility", "restore", original.path, gameJar.path, restored.path
@@ -851,7 +918,8 @@ final class MCGLInstaller {
                 "-cp", classpath + ":" + gameRoot.appendingPathComponent("bin/lwjgl.jar").path,
                 "LWJGL3LinkageAudit", restored.path
             ])
-            if compare != nil || activeAdapterToolsURL != nil {
+            if requiresPack || activeAdapterToolsURL != nil {
+                progress("Проверка совместимости с графическими библиотеками…")
                 try verifyLocalClient(original: original, restored: restored, staged: gameRoot, classpath: classpath)
             }
             try fileManager.removeItem(at: gameJar)
@@ -863,7 +931,8 @@ final class MCGLInstaller {
                 progress("Локальная совместимость MCGL проверена.")
             }
         } catch {
-            throw Self.compatibilityUnavailable("подготовка обновления MCGL не прошла проверку: \(error.localizedDescription). Установленный клиент и настройки не изменены.")
+            progress("Ошибка проверки MCGL: \(error.localizedDescription)")
+            throw Self.compatibilityUnavailable("Автоматическая адаптация этой версии MCGL не прошла проверку. Подробности есть в журнале. Установленный клиент и настройки не изменены.")
         }
     }
 
@@ -900,7 +969,7 @@ final class MCGLInstaller {
     }
 
     private func prepareLocalCompatibility(original: URL, gameRoot: URL, work: URL, classpath: String,
-                                           packs: MCGLCompatibilityPacks) throws -> (String, URL) throws -> Void {
+                                           packs: MCGLCompatibilityPacks, progress: (String) -> Void) throws -> (String, URL) throws -> Void {
         let referenceInfo = try? officialReference.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
         guard referenceInfo?.isRegularFile == true, referenceInfo?.isSymbolicLink != true,
               (referenceInfo?.fileSize ?? Int.max) <= 32 * 1024 * 1024,
@@ -920,6 +989,7 @@ final class MCGLInstaller {
         } else {
             referencePack = nil
         }
+        progress("Подготовка проверенного образца MCGL…")
         let old = work.appendingPathComponent("reference-client")
         let oldJar = old.appendingPathComponent("bin/mcgl.jar")
         let oldNormalized = work.appendingPathComponent("reference-normalized.jar")
@@ -940,6 +1010,7 @@ final class MCGLInstaller {
         guard try original.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max <= 32 * 1024 * 1024 else {
             throw installerError("официальный клиент слишком велик для локальной проверки")
         }
+        progress("Сопоставление классов и методов новой версии MCGL…")
         _ = try runProcess(executable: javaExecutableURL, arguments: [
             "-Xmx1024m", "-cp", classpath, "LocalCompatibility", original.path, work.path, oldNormalized.path
         ])
@@ -1163,10 +1234,11 @@ final class MCGLCompatibilityPacks {
     static let endpoint = URL(string: "https://raw.githubusercontent.com/prilepv/mcgl-arm64/compatibility/v1/core-17/")!
     private let cache: URL
     private let base: URL
+    private let bundled: URL?
     private let transport: ((URL) throws -> Data)?
 
-    init(cache: URL, base: URL = endpoint, transport: ((URL) throws -> Data)? = nil) {
-        self.cache = cache; self.base = base; self.transport = transport
+    init(cache: URL, base: URL = endpoint, bundled: URL? = nil, transport: ((URL) throws -> Data)? = nil) {
+        self.cache = cache; self.base = base; self.bundled = bundled; self.transport = transport
     }
 
     static func failure(_ text: String) -> NSError {
@@ -1192,7 +1264,16 @@ final class MCGLCompatibilityPacks {
         guard client.count == 64, client.allSatisfy({ "0123456789abcdef".contains($0) }) else {
             throw Self.failure("Некорректный идентификатор пакета.")
         }
-        let target = cache.appendingPathComponent(client + ".pack")
+        // A fresh installation can start with a bundled signed reference. Apply
+        // the same envelope and client-specific Java checks as for downloads.
+        if let bundled {
+            let seed = bundled.appendingPathComponent(client + ".pack")
+            if let verified = try? checked(seed, verifyPayload: verifyPayload) { return verified }
+        }
+        return try checked(cache.appendingPathComponent(client + ".pack"), verifyPayload: verifyPayload)
+    }
+
+    private func checked(_ target: URL, verifyPayload: (URL) throws -> Void) throws -> URL {
         let size = try target.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
         guard size.isRegularFile == true, size.isSymbolicLink != true, (size.fileSize ?? Int.max) <= Self.limit else {
             throw Self.failure("Некорректный файл кэша совместимости.")
@@ -1227,6 +1308,9 @@ final class BoundedPackRequest: NSObject, URLSessionDataDelegate, @unchecked Sen
     private var data = Data()
     private var failure: Error?
     private var accepted = false
+    struct NotPublished: LocalizedError {
+        var errorDescription: String? { "Обновление пока не опубликовано." }
+    }
     private let finished = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var outcome: Result<Data, Error>?
@@ -1252,6 +1336,11 @@ final class BoundedPackRequest: NSObject, URLSessionDataDelegate, @unchecked Sen
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if (response as? HTTPURLResponse)?.statusCode == 404, response.url?.scheme == "https" {
+            failure = NotPublished()
+            completionHandler(.cancel)
+            return
+        }
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
               response.url?.scheme == "https", response.expectedContentLength <= limit else {
             failure = MCGLCompatibilityPacks.failure("Пакет совместимости недоступен или превышает допустимый размер.")

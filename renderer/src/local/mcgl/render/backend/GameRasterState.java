@@ -17,7 +17,17 @@ final class GameRasterState {
     private boolean cullEnabled,polygonOffsetFill,lineScope;
     private boolean depthWrite;
     private final Set<Integer> enabled=new HashSet<Integer>();
+    static final int LINE_STIPPLE = 0x0B24;
     private float lineWidth;
+    private int lineRepeat = 1, linePattern = 0xffff;
+    int lineRepeat() { return lineRepeat; }
+    int linePattern() { return linePattern; }
+    void lineStipple(int factor, short pattern) {
+        set("lineStipple", 4, () -> {
+            lineRepeat = Math.max(1, Math.min(256, factor));
+            linePattern = pattern & 0xffff;
+        });
+    }
     private int viewportWidth,viewportHeight;
     private static final class Entry {
         final String key; final int groups; final Runnable apply;
@@ -47,6 +57,8 @@ final class GameRasterState {
         remember("cullFace",8,()->GL11C.glCullFace(cull),false);remember("frontFace",8,()->GL11C.glFrontFace(front),false);
         final float factor=GL11C.glGetFloat(GL11C.GL_POLYGON_OFFSET_FACTOR),units=GL11C.glGetFloat(GL11C.GL_POLYGON_OFFSET_UNITS);
         remember("polygonOffset",8,()->GL11C.glPolygonOffset(factor,units),false);
+        enable(LINE_STIPPLE, false);
+        lineStipple(1, (short) 0xffff);
         final float line=GL11C.glGetFloat(GL11C.GL_LINE_WIDTH);lineWidth=line;remember("lineWidth",4,()->lineWidth=line,false);
         final int stencilClear=GL11C.glGetInteger(GL11C.GL_STENCIL_CLEAR_VALUE);remember("clearStencil",0x400,()->GL11C.glClearStencil(stencilClear),false);
         final int stencilFunc=GL11C.glGetInteger(GL11C.GL_STENCIL_FUNC),ref=GL11C.glGetInteger(GL11C.GL_STENCIL_REF),mask=GL11C.glGetInteger(GL11C.GL_STENCIL_VALUE_MASK);
@@ -76,12 +88,12 @@ final class GameRasterState {
             case 3042:case 3024:case 3058:return 0x4000;
             case 2884:case 32823:return 8;
             case 2929:return 0x100;case 2960:return 0x400;case 3089:return 0x80000;
-            case 2848:return 4;case 34370:return 2;
+            case 2848:case LINE_STIPPLE:return 4;case 34370:return 2;
             case 32925:case 32926:case 32927:case 32928:return 0x200000;
             default:throw new IllegalArgumentException("Unsupported game raster capability: "+capability);
         }
     }
-    private void nativeEnable(int capability,boolean on){if(on)enabled.add(capability);else enabled.remove(capability);if(capability==2884)cullEnabled=on;if(capability==32823)polygonOffsetFill=on;if(on)GL11C.glEnable(capability);else GL11C.glDisable(capability);}
+    private void nativeEnable(int capability,boolean on){if(on)enabled.add(capability);else enabled.remove(capability);if(capability==LINE_STIPPLE)return;if(capability==2884)cullEnabled=on;if(capability==32823)polygonOffsetFill=on;if(on)GL11C.glEnable(capability);else GL11C.glDisable(capability);}
     boolean enabled(int capability){enableGroup(capability);return enabled.contains(capability);}
     boolean depthMask(){return depthWrite;}
     void depthMask(boolean value){set("depthMask",0x100,()->nativeDepthMask(value));}

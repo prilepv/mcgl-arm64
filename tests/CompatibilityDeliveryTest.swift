@@ -40,6 +40,14 @@ struct CompatibilityDeliveryTest {
         let badPayload = MCGLCompatibilityPacks(cache: root) { _ in pack }
         rejects { _ = try badPayload.resolve(client: client) { _ in throw MCGLCompatibilityPacks.failure("wrong client") } }
         check(try Data(contentsOf: target) == pack)
+        let isolated = root.appendingPathComponent("empty")
+        let bundled = MCGLCompatibilityPacks(cache: isolated, bundled: root) { _ in
+            throw MCGLCompatibilityPacks.failure("offline")
+        }
+        check(try bundled.resolve(client: client, verifyPayload: verify) == target)
+        rejects { _ = try bundled.cached(client: client) { _ in throw MCGLCompatibilityPacks.failure("wrong client") } }
+        try damaged.write(to: target)
+        rejects { _ = try bundled.resolve(client: client, verifyPayload: verify) }
         let remains = try fm.contentsOfDirectory(atPath: root.path)
         precondition(remains == [client + ".pack"])
         print("COMPATIBILITY_DELIVERY_PASS signed download, offline cache, corrupt cache recovery, invalid signature/payload rejection, cache preserved, scratch cleanup")

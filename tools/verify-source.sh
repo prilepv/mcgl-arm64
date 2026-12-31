@@ -38,6 +38,7 @@ overlay="$source_root/third-party/lwjgl2-overlay/src"
 swiftc -swift-version 5 -target arm64-apple-macosx14.0 \
     -module-cache-path "$result_dir/modules" -framework Cocoa -framework CryptoKit \
     "$source_root/native-launcher/MCGLNativeLauncher.swift" \
+    "$source_root/native-launcher/MCGLWinter.swift" \
     "$source_root/native-launcher/MCGLProjectNews.swift" \
     "$source_root/native-launcher/MCGLLauncherPreferences.swift" \
     "$source_root/native-launcher/MCGLAccounts.swift" \
@@ -51,6 +52,7 @@ swiftc -swift-version 5 -target arm64-apple-macosx14.0 \
 swiftc -D MCGL_LAUNCHER_TEST -swift-version 5 -target arm64-apple-macosx14.0 \
     -module-cache-path "$result_dir/modules" -framework Cocoa -framework CryptoKit \
     "$source_root/native-launcher/MCGLNativeLauncher.swift" \
+    "$source_root/native-launcher/MCGLWinter.swift" \
     "$source_root/native-launcher/MCGLProjectNews.swift" \
     "$source_root/native-launcher/MCGLLauncherPreferences.swift" \
     "$source_root/native-launcher/MCGLAccounts.swift" \
@@ -66,6 +68,7 @@ swiftc -D MCGL_LAUNCHER_TEST -swift-version 5 -target arm64-apple-macosx14.0 \
 swiftc -D MCGL_LAUNCHER_TEST -swift-version 5 -target arm64-apple-macosx14.0 \
     -module-cache-path "$result_dir/modules" -framework Cocoa -framework CryptoKit \
     "$source_root/native-launcher/MCGLNativeLauncher.swift" \
+    "$source_root/native-launcher/MCGLWinter.swift" \
     "$source_root/native-launcher/MCGLProjectNews.swift" \
     "$source_root/native-launcher/MCGLLauncherPreferences.swift" \
     "$source_root/native-launcher/MCGLAccounts.swift" \
@@ -167,8 +170,19 @@ swiftc -swift-version 5 -target arm64-apple-macosx14.0 \
     -module-cache-path "$result_dir/modules" -framework CryptoKit \
     "$source_root/native-launcher/MCGLInstaller.swift" \
     "$source_root/native-launcher/MCGLCompatibilityAdapter.swift" \
+    "$source_root/tests/InstallerManifestTest.swift" -o "$result_dir/installer-manifest-test"
+"$result_dir/installer-manifest-test"
+swiftc -swift-version 5 -target arm64-apple-macosx14.0 \
+    -module-cache-path "$result_dir/modules" -framework CryptoKit \
+    "$source_root/native-launcher/MCGLInstaller.swift" \
+    "$source_root/native-launcher/MCGLCompatibilityAdapter.swift" \
     "$source_root/tests/CompatibilityAdapterTest.swift" -o "$result_dir/adapter-delivery-test"
 "$result_dir/adapter-delivery-test"
+if [[ "$java_level" == 21 ]]; then
+    "$jdk_root/bin/javac" -cp "$asm" -d "$classes" \
+        "$source_root/tools/MCGLRuntimeInterface.java" "$source_root/tests/RuntimeInterfaceTest.java"
+    "$jdk_root/bin/java" -cp "$classes:$asm" RuntimeInterfaceTest "$result_dir"
+fi
 "$result_dir/installer-migration-test"
 xcrun clang -x objective-c -arch arm64 -mmacosx-version-min=14.0 \
     -I"$jdk_root/include" -I"$jdk_root/include/darwin" -framework Cocoa -framework OpenGL \

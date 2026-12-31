@@ -51,6 +51,10 @@ public final class ClassBytePatchTest implements Opcodes {
     }
 
     private static void verify(byte[] original, String description) throws Exception {
+        verify(original, description, 12);
+    }
+
+    private static void verify(byte[] original, String description, int expectedCalls) throws Exception {
         byte[] snapshot = original.clone();
         byte[] patched = ClassBytePatch.patch(original);
         check(Arrays.equals(original, snapshot), "patch mutated its input array");
@@ -77,7 +81,7 @@ public final class ClassBytePatchTest implements Opcodes {
             int originalPop2 = 0;
             for (AbstractInsnNode instruction : a.instructions.toArray())
                 if (instruction.getOpcode() == POP2) originalPop2++;
-            check(pop2 == originalPop2 + 12 && nullBranches == 1, "loading screen/Canvas edits incomplete");
+            check(pop2 == originalPop2 + expectedCalls && nullBranches == 1, "loading screen/Canvas edits incomplete");
             // BasicVerifier validates stack and local types without resolving or
             // initializing obfuscated game/native/AWT classes.
             new Analyzer(new BasicVerifier()).analyze(after.name, b);
@@ -105,6 +109,10 @@ public final class ClassBytePatchTest implements Opcodes {
     }
 
     private static byte[] fixture(String loadingName, int padding) {
+        return fixture(loadingName, padding, 12, false);
+    }
+
+    private static byte[] fixture(String loadingName, int padding, int count, boolean wrapped) {
         ClassWriter w = new ClassWriter(ClassWriter.COMPUTE_MAXS);
         w.visit(V1_6, ACC_PUBLIC, CLIENT, null, "java/lang/Object", null);
         for (int i = 0; i < padding; i++) w.newConst("unrelated constant " + i);
@@ -112,12 +120,24 @@ public final class ClassBytePatchTest implements Opcodes {
         w.visitField(ACC_PUBLIC, "applet", "L" + APPLET + ";", null, null).visitEnd();
         MethodVisitor m = w.visitMethod(ACC_PUBLIC, "startup", "()V", null, null);
         m.visitCode();
-        for (int i = 0; i < 12; i++) {
+        for (int i = 0; i < count; i++) {
             m.visitVarInsn(ALOAD, 0);
-            m.visitFieldInsn(GETFIELD, CLIENT, "applet", "L" + APPLET + ";");
-            m.visitFieldInsn(GETFIELD, APPLET, "renamedLoadingCanvas", "Lofficial/ObfuscatedCanvas;");
+            if (!wrapped) {
+                m.visitFieldInsn(GETFIELD, CLIENT, "applet", "L" + APPLET + ";");
+                m.visitFieldInsn(GETFIELD, APPLET, "renamedLoadingCanvas", "Lofficial/ObfuscatedCanvas;");
+            }
             m.visitLdcInsn("status");
-            m.visitMethodInsn(INVOKEVIRTUAL, "official/ObfuscatedCanvas", loadingName, "(Ljava/lang/String;)V");
+            m.visitMethodInsn(INVOKEVIRTUAL, wrapped ? CLIENT : "official/ObfuscatedCanvas", loadingName, "(Ljava/lang/String;)V");
+        }
+        if (wrapped) {
+            MethodVisitor helper = w.visitMethod(ACC_PUBLIC, loadingName, "(Ljava/lang/String;)V", null, null);
+            helper.visitCode();
+            helper.visitVarInsn(ALOAD, 0);
+            helper.visitFieldInsn(GETFIELD, CLIENT, "applet", "L" + APPLET + ";");
+            helper.visitFieldInsn(GETFIELD, APPLET, "renamedLoadingCanvas", "Lofficial/ObfuscatedCanvas;");
+            helper.visitVarInsn(ALOAD, 1);
+            helper.visitMethodInsn(INVOKEVIRTUAL, "official/ObfuscatedCanvas", "show", "(Ljava/lang/String;)V");
+            helper.visitInsn(RETURN); helper.visitMaxs(0, 0); helper.visitEnd();
         }
         Label standalone = new Label();
         m.visitVarInsn(ALOAD, 0); m.visitFieldInsn(GETFIELD, CLIENT, "canvas", "Ljava/awt/Canvas;");
@@ -142,6 +162,13 @@ public final class ClassBytePatchTest implements Opcodes {
         byte[] fixture = fixture("oldName", 0);
         verify(fixture, "synthetic original");
         verify(fixture("newObfuscatedName", 500), "renamed loading method + shifted constant pool");
+        verify(fixture("renamed", 8, 7, false), "fewer direct messages", 7);
+        byte[] wrapped = fixture("report", 33, 15, true);
+        verify(wrapped, "forwarded messages", 15);
+        ClassNode unsafe = node(wrapped);
+        unsafe.methods.get(1).instructions.insert(new MethodInsnNode(INVOKESTATIC, CLIENT, "sideEffect", "()V"));
+        reject(bytes(unsafe), "helper with unrelated side effects");
+        reject(fixture("missing", 0, 0, false), "missing loading path");
         for (String target : new String[]{"setParent", "setDisplayMode", "create", "oldName"}) {
             ClassNode broken = node(fixture);
             for (AbstractInsnNode instruction : broken.methods.get(0).instructions.toArray()) {

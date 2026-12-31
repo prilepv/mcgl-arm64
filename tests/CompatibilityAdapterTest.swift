@@ -10,9 +10,15 @@ import Foundation
         let runtimes = ["PortSupport/bin/lwjgl.jar": String(repeating: "a", count: 64),
                         "Bgfx/lwjgl.jar": String(repeating: "b", count: 64)]
         let client = String(repeating: "c", count: 64)
-        func envelope(_ revision: Int, minimumBuild: Int = 264, runtime: [String: String]? = nil) throws -> Data {
+        let unpublished = MCGLCompatibilityAdapters(root: root.appendingPathComponent("unpublished"),
+            build: 276, runtimes: runtimes, transport: { _ in throw BoundedPackRequest.NotPublished() })
+        var messages: [String] = []
+        let none = unpublished.candidates(client: client) { messages.append($0) }
+        precondition(none.isEmpty && messages.count == 1)
+        func envelope(_ revision: Int, minimumBuild: Int = 264, runtime: [String: String]? = nil,
+                      schema: Int = 1) throws -> Data {
             let archive = Data("tools-\(revision)".utf8)
-            let manifest = MCGLCompatibilityAdapter.Manifest(schema: 1, abi: "core-17", installer: "installer-1",
+            let manifest = MCGLCompatibilityAdapter.Manifest(schema: schema, abi: "core-17", installer: "installer-1",
                 revision: revision, minimumBuild: minimumBuild, java: 21, runtimes: runtime ?? runtimes,
                 archiveSHA256: MCGLCompatibilityAdapter.hash(archive))
             let json = try JSONEncoder().encode(manifest)
@@ -64,6 +70,30 @@ import Foundation
         try offline.reject(two, client: client)
         let rollback = update.candidates(client: client, progress: { _ in })
         precondition(rollback.first?.identity == one.identity)
+        let interfaces = runtimes.mapValues { _ in String(repeating: "e", count: 64) }
+        let interfaceCache = root.appendingPathComponent("interface")
+        let signed = try envelope(3, runtime: interfaces, schema: 2)
+        let migrated = MCGLCompatibilityAdapters(root: interfaceCache, build: 275, runtimes: runtimes,
+            interfaces: interfaces, legacyRoot: root, publisherKey: key.publicKey.rawRepresentation,
+            transport: { _ in throw NSError(domain: "offline", code: 1) })
+        precondition(migrated.candidates(client: client, progress: { _ in }).map(\.identity) == [one.identity])
+        let rebuilt = runtimes.mapValues { _ in String(repeating: "f", count: 64) }
+        let interfaceChannel = MCGLCompatibilityAdapters.channel(for: interfaces)
+        let updated = MCGLCompatibilityAdapters(root: interfaceCache, build: 275, runtimes: rebuilt,
+            interfaces: interfaces, publisherKey: key.publicKey.rawRepresentation, transport: { url in
+                precondition(url.path.hasSuffix("/adapters/v2/core-17/\(interfaceChannel)/latest.adapter"))
+                return signed
+            })
+        let compatible = updated.candidates(client: client, progress: { _ in }).first!
+        precondition(compatible.manifest.schema == 2 && compatible.identity == MCGLCompatibilityAdapter.hash(signed))
+        try updated.confirm(compatible)
+        let offlineRebuild = MCGLCompatibilityAdapters(root: interfaceCache, build: 276, runtimes: runtimes,
+            interfaces: interfaces, publisherKey: key.publicKey.rawRepresentation,
+            transport: { _ in throw NSError(domain: "offline", code: 1) })
+        precondition(offlineRebuild.candidates(client: client, progress: { _ in }).first?.identity == compatible.identity)
+        rejects { _ = try decode(signed) }
+        rejects { _ = try MCGLCompatibilityAdapter.decode(signed, key: key.publicKey.rawRepresentation,
+            build: 275, runtimes: rebuilt, interfaces: rebuilt) }
         var tampered = second
         tampered[tampered.count - 1] ^= 1
         rejects { _ = try decode(tampered) }
@@ -75,6 +105,6 @@ import Foundation
         rejects { _ = try decode(Data(repeating: 0, count: MCGLCompatibilityAdapter.limit + 1)) }
         try Data("damaged cache".utf8).write(to: root.appendingPathComponent(one.identity + ".adapter"))
         precondition(offline.candidates(client: client, progress: { _ in }).isEmpty)
-        print("ADAPTER_DELIVERY_PASS signature, runtime/build binding, offline cache, rollback, replay, rejection persistence, corrupt cache")
+        print("ADAPTER_DELIVERY_PASS signature, exact and interface binding, cache migration, offline rebuild, rollback, replay and corruption")
     }
 }

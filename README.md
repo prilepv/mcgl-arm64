@@ -5,13 +5,13 @@
 <h1 align="center">Minecraft Galaxy ARM64</h1>
 
 <p align="center">
-  Неофициальный нативный порт для Apple Silicon · 1.8.8
+  Неофициальный нативный порт для Apple Silicon · 1.8.9
   <br>Java 21 · LWJGL 3 · Metal / OpenGL · macOS Spaces
 </p>
 
 <p align="center">
   <a href="https://github.com/prilepv/mcgl-arm64/releases/latest"><strong>Скачать для Mac</strong></a>
-  · <a href="docs/RELEASE-NOTES-1.8.8.md">Что нового</a>
+  · <a href="docs/RELEASE-NOTES-1.8.9.md">Что нового</a>
   · <a href="https://github.com/prilepv/mcgl-arm64/issues">Сообщить о проблеме</a>
 </p>
 
@@ -20,6 +20,12 @@ Minecraft Galaxy на Mac с Apple Silicon, без Rosetta и отдельной
 Это неофициальный порт, не продукт разработчиков Minecraft или Minecraft Galaxy.
 
 ![Главная лаунчера Minecraft Galaxy ARM64 1.8.0](docs/screenshots/1.8.0/launcher-play.png)
+
+## 1.8.9
+
+- Исправлен запуск обновлённого клиента MCGL и расширена автоматическая адаптация к изменениям экрана загрузки.
+- Исправлена загрузка новостей ВКонтакте. Ленту можно обновить вручную, на главной она обновляется автоматически.
+- Добавлено зимнее оформление с гирляндой на всех вкладках. Его можно отключить в настройках.
 
 ## 1.8.8
 

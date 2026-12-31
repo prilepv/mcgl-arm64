@@ -139,10 +139,14 @@ public final class DirectLauncher {
                         g.glPolygonOffset(-3, -3);
                         quad(g, .9f, .6f, .15f);
                         g.glDisable(GL11C.GL_POLYGON_OFFSET_FILL);
+                        g.glEnable(0x0B24);
+                        g.glLineStipple(3, (short) 0x3333);
+                        if (!g.glIsEnabled(0x0B24)) throw new AssertionError("Missing line stipple state");
                         g.glBegin(GL11C.GL_LINES);
                         g.glVertex2f(-.7f, 0);
                         g.glVertex2f(.7f, 0);
                         g.glEnd();
+                        g.glDisable(0x0B24);
                     }
                     if (i == 75) g.glClear(GL11C.GL_COLOR_BUFFER_BIT | GL11C.GL_DEPTH_BUFFER_BIT);
                     g.glClear(GL11C.GL_DEPTH_BUFFER_BIT | GL11C.GL_STENCIL_BUFFER_BIT);

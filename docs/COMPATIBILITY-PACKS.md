@@ -19,7 +19,14 @@ Only `manifest.txt`, `mapping.tsv` and `aliases.tsv` are allowed. Payloads canno
 contain executable updates or arbitrary paths. Compressed and expanded sizes are
 bounded. Mapping bijection and existing bytecode guards remain mandatory.
 
-The launcher caches verified packs for reuse without network access. Updates are
+The launcher first looks for a signed data pack in the app's
+`PatchTools/client-profiles` directory, then in its cache, then on the
+compatibility branch. Bundled packs pass the same signature, size, ABI
+and client checks as downloaded packs. This provides a starting reference
+for a fresh installation when the official client matches the bundled profile.
+Only the official mirrors supply the game files.
+
+The launcher caches verified downloads for offline use. Updates are
 prepared in temporary directories before installation. If an update cannot be
 prepared or fetched, the launcher offers an explicit saved-client launch only
 when the recorded hashes of all required libraries and launch files still match.
@@ -58,6 +65,12 @@ the staged update is installed. Locally generated profiles stay in the
 temporary directory and never replace the trusted reference or enter the
 downloaded pack cache.
 
+The window patch identifies startup messages by tracing the receiver of
+each call. It supports direct applet status calls and calls via a single
+forwarding method with optional null checks and console logging. A repeated
+target must be unambiguous. The transformed stack is verified before writing.
+New renderer commands still require explicit support in the typed bridge.
+
 The fallback needs a previously staged trusted reference. It can decline an
 update with incompatible bytecode and cannot verify live server or rendering
 behavior. The signed pack workflow still handles those releases.
@@ -66,13 +79,20 @@ behavior. The signed pack workflow still handles those releases.
 
 Launcher builds starting at 264 can download executable Java patch tools.
 Builds 264–272 use `compatibility/adapters/v1/core-17/latest.adapter`.
-Starting at build 273, the URL is keyed by the rendering libraries.
-Both URLs use a separate
+Builds 273–274 key the URL by the exact library hashes. The interface-based
+format uses `adapters/v2/core-17/<channel>/latest.adapter`. The launcher can
+still verify the older format against the exact JARs and import its verified
+cache. Both formats use a separate
 `MCGLAD1\n` envelope. Ed25519 authenticates the entire payload, comprising a
 four-byte big-endian JSON length, the JSON manifest, and the tools archive.
 The manifest binds the archive SHA-256, revision, minimum launcher build,
 Java version, installer protocol, engine ABI, and both packaged rendering-library
-SHA-256 values. The existing publisher public key is pinned in the launcher.
+bindings. Schema 1 binds exact JAR SHA-256 values. Schema 2 binds SHA-256 values
+of the Java 21 bridge interface in each JAR. The fingerprint covers the public
+and protected types, fields and methods of the binding and patch bridge,
+including JVM descriptors and linkage flags. Method bodies, private members,
+and renderer implementation classes outside the bridge do not affect it.
+The existing publisher public key is pinned in the launcher.
 
 The bundled bootstrap validates archive paths, entry types, required tools,
 and expanded size before any downloaded class executes. Extraction and every
@@ -87,10 +107,12 @@ confirmed signed archives are retained for rollback.
 Build a module from a prepared application with
 `bash tools/build-compatibility-adapter.sh PRIVATE_KEY APP REVISION MINIMUM_BUILD /absolute/NEW.adapter`.
 Keep its immutable revision file beside `latest.adapter` on the compatibility
-branch. Starting with 1.8.8, put both files under
-`adapters/v1/core-17/<channel>/`, where the signing script reports the channel
-derived from the two rendering library hashes. Earlier launchers keep their
-original URL. Local adapter caches for the new channels are independent.
+branch under `adapters/v2/core-17/<channel>/`. The script reports the channel.
+Use a revision greater than the last published revision when moving to schema 2.
+For older launchers, pass `--legacy` to the same script and publish in the
+existing schema 1 channel. A renderer rebuild with the same bridge interface
+can reuse the existing schema 2 envelope and cache. Keep the rendering and
+linkage checks for both backends when rebuilding or changing that interface.
 Validate it with `CompatibilityAdapterTest.swift` and the fixture-based
 `CompatibilityAdapterInstallTest.swift` before publication. This channel can
 update patch code, while new graphics-library APIs still require an application

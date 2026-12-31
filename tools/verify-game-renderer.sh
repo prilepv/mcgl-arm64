@@ -19,7 +19,7 @@ bash "$source_root/tools/build-render-support.sh" "$jdk_root" "$library" "$asm" 
 ditto "$result_dir/renderer/classes" "$result_dir/classes"
 "$jdk_root/bin/javac" --release 8 -encoding UTF-8 -cp "$result_dir/classes:$library" -d "$result_dir/classes" \
     "$source_root/lwjgl3-compat/src/org/lwjgl/opengl/ContextCapabilities.java" \
-    "$source_root/tests/render/GameInputsTest.java" "$source_root/tests/render/ChunkContractsTest.java" \
+    "$source_root/tests/render/GameLineStippleTest.java" "$source_root/tests/render/GameInputsTest.java" "$source_root/tests/render/ChunkContractsTest.java" \
     "$source_root/tests/render/OffscreenCoreContext.java" \
     "$source_root/tests/render/GameModelBatchTest.java" "$source_root/tests/render/GameModelBatchProbe.java" "$source_root/tests/render/GameModelIndexTest.java" \
     "$source_root/tests/render/GameTerrainMaterialsProbe.java" \
@@ -33,6 +33,7 @@ ditto "$result_dir/renderer/classes" "$result_dir/classes"
     "$source_root/tools/MCGLCompatibilityPack.java" \
     "$source_root/tools/RenderCommandSpec.java" "$source_root/tools/PatchMCGLGame.java" "$source_root/tests/render/GameAdapterTest.java" "$source_root/tests/render/OriginalChunkAdapterTest.java" "$source_root/tests/render/FontAdapterTest.java"
 "$jdk_root/bin/java" -Djava.awt.headless=true -cp "$result_dir/classes:$library" local.mcgl.render.GameInputsTest "$4"
+"$jdk_root/bin/java" -Djava.awt.headless=true -cp "$result_dir/classes:$library" local.mcgl.render.backend.GameLineStippleTest
 "$jdk_root/bin/java" -Djava.awt.headless=true -cp "$result_dir/classes:$library" local.mcgl.render.backend.GameChunkTexturesTest
 "$jdk_root/bin/java" -Djava.awt.headless=true -cp "$result_dir/classes:$library" local.mcgl.render.backend.GameTerrainFormatTest
 "$jdk_root/bin/java" -Djava.awt.headless=true -cp "$result_dir/classes:$library" local.mcgl.render.backend.GameModelBatchTest

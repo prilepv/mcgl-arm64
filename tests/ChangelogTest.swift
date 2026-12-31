@@ -4,7 +4,7 @@ import Foundation
 struct ChangelogTest {
     static func main() {
         let entries = MCGLChangelog.entries
-        precondition(entries.map(\.version) == ["1.8.8", "1.8.7", "1.8.6", "1.8.5", "1.8.3", "1.8.2", "1.8.1", "1.8.0", "1.7.5", "1.7.4", "1.7.3", "1.7.2", "1.7.1", "1.7.0", "1.6.7", "1.6.6", "1.6.5", "1.6.4"])
+        precondition(entries.map(\.version) == ["1.8.9", "1.8.8", "1.8.7", "1.8.6", "1.8.5", "1.8.3", "1.8.2", "1.8.1", "1.8.0", "1.7.5", "1.7.4", "1.7.3", "1.7.2", "1.7.1", "1.7.0", "1.6.7", "1.6.6", "1.6.5", "1.6.4"])
         precondition(entries.first { $0.version == "1.7.5" }?.points == ["Исправлен запуск игры после обновления официального клиента MCGL."])
         precondition(entries.first { $0.version == "1.8.7" }?.points == ["Исправлен запуск с обновлённым MCGL и добавлено отдельное обновление модуля совместимости через лаунчер."])
         precondition(entries.first?.points.count == 3)

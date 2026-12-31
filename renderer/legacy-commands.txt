@@ -135,6 +135,7 @@ org/lwjgl/opengl/MCGLGL11 glGetString (I)Ljava/lang/String;
 org/lwjgl/opengl/MCGLGL11 glIsEnabled (I)Z
 org/lwjgl/opengl/MCGLGL11 glLight (IILjava/nio/FloatBuffer;)V
 org/lwjgl/opengl/MCGLGL11 glLightModel (ILjava/nio/FloatBuffer;)V
+org/lwjgl/opengl/MCGLGL11 glLineStipple (IS)V
 org/lwjgl/opengl/MCGLGL11 glLineWidth (F)V
 org/lwjgl/opengl/MCGLGL11 glLoadIdentity ()V
 org/lwjgl/opengl/MCGLGL11 glLoadMatrix (Ljava/nio/FloatBuffer;)V

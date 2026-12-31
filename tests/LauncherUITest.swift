@@ -33,6 +33,7 @@ struct LauncherUITest {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = MCGLLauncherPreferences(defaults: defaults)
+        preferences.winterDecor = true
         preferences.localPasswordNoticeAccepted = true // The confirmation itself is tested with --forms below.
         let vaultDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("MCGLUIVault-\(UUID())")
         let vault = MCGLPasswordStore(directory: vaultDirectory)
@@ -71,6 +72,20 @@ struct LauncherUITest {
             }
             return found
         }
+        let trim = descendants(root).compactMap { $0 as? GalaxyWinterTrim }.first!
+        let snow = descendants(root).compactMap { $0 as? GalaxySnowfall }.first!
+        precondition(!trim.isHidden && trim.hitTest(.zero) == nil && snow.hitTest(.zero) == nil)
+        button("winterDecor").performClick(nil)
+        precondition(trim.isHidden && !preferences.winterDecor && !snow.running)
+        button("winterDecor").performClick(nil)
+        precondition(!trim.isHidden && preferences.winterDecor)
+        snow.running = true
+        let flakes = snow.layer!.sublayers!.first!.sublayers!
+        precondition(flakes.count == 24 && flakes.allSatisfy { $0.animation(forKey: "snowfall") != nil })
+        delegate.previewLaunchStateForTesting(.running)
+        precondition(!snow.running && (snow.layer?.sublayers ?? []).isEmpty)
+        delegate.previewLaunchStateForTesting(.ready)
+        print("WINTER_PASS toggle, click-through, particle limit, removal while playing")
         let control = button("launch")
         let launch = control as! GalaxyButton
         let openGL = button("renderer-opengl")
@@ -180,6 +195,20 @@ struct LauncherUITest {
             ]; window.apiPrefetchReadyResolve();
             </script>
             """#
+        let compact = MCGLProjectNews.feedURLs(.vk, count: 10)
+        let extended = MCGLProjectNews.feedURLs(.vk, count: 20)
+        precondition(compact.first?.absoluteString == "https://vk.ru/wall-23775954?offset=0")
+        precondition(extended.first?.absoluteString == "https://vk.ru/wall-23775954")
+        precondition(compact.last == MCGLNewsSource.vk.allNews)
+        precondition(MCGLProjectNews.feedURLs(.forum, count: 10) == [MCGLProjectNews.allNews])
+        let pinned = vkFixture.replacingOccurrences(of: #""id":82,"date":1795860000"#,
+                                                    with: #""id":82,"is_pinned":1,"date":1795800000"#)
+        precondition(MCGLProjectNews.parseVK(Data(pinned.utf8), count: 1).first?.vkPost?.id == 81)
+        let mixed = #"""
+            <script>window.cur.apiPrefetchCache = [{"method":"groups.getById","response":{}}];</script>
+            <div data-exec="{&quot;PostContentContainer/init&quot;:{&quot;item&quot;:{&quot;owner_id&quot;:-23775954,&quot;from_id&quot;:-23775954,&quot;post_type&quot;:&quot;post&quot;,&quot;id&quot;:83,&quot;date&quot;:1795860000,&quot;text&quot;:&quot;Проверка&quot;}}}"></div>
+            """#
+        precondition(MCGLProjectNews.parseVK(mixed.data(using: .windowsCP1251)!).first?.vkPost?.id == 83)
         let vkNews = MCGLProjectNews.parseVK(Data(vkFixture.utf8))
         precondition(MCGLProjectNews.parseVK(Data(vkFixture.utf8), count: 1).count == 1)
         precondition(vkNews.count == 2 && vkNews[0].link?.absoluteString == "https://vk.ru/wall-23775954_82")
@@ -211,6 +240,8 @@ struct LauncherUITest {
         let newsSources = descendants(newsPanel).compactMap { $0 as? NSSegmentedControl }.first!
         precondition(newsSources.selectedSegment == 0 && newsSources.label(forSegment: 0) == "ВК")
         precondition(newsSources.label(forSegment: 1) == "Форум")
+        let refreshNews = button("refresh-project-news")
+        precondition(refreshNews.toolTip == "Обновить новости" && refreshNews.isEnabled)
         let allNews = button("all-project-news")
         precondition(allNews.toolTip?.contains("ВКонтакте") == true)
         let update = button("launcher-update")
@@ -255,7 +286,9 @@ struct LauncherUITest {
             precondition(main.bounds.contains(main.convert(newsPanel.bounds, from: newsPanel)))
             let sourceFrame = newsPanel.convert(newsSources.bounds, from: newsSources)
             precondition(newsPanel.bounds.contains(sourceFrame))
-            precondition(sourceFrame.maxX < newsPanel.convert(allNews.bounds, from: allNews).minX)
+            let refreshFrame = newsPanel.convert(refreshNews.bounds, from: refreshNews)
+            precondition(sourceFrame.maxX < refreshFrame.minX)
+            precondition(refreshFrame.maxX < newsPanel.convert(allNews.bounds, from: allNews).minX)
             for action in [update, github] {
                 let frame = main.convert(action.bounds, from: action)
                 precondition(frame.minY == newsPanel.frame.minY && frame.maxX < newsPanel.frame.minX)
@@ -345,6 +378,10 @@ struct LauncherUITest {
         for index in [0, 1, 2, 3, 4, 0] {
             showPage(index)
             root.layoutSubtreeIfNeeded()
+            if [0, 3, 4].contains(index) {
+                precondition(!trim.isHidden && trim.showsSnowCaps == (index == 0))
+                if index != 0 { precondition(!snow.running) }
+            }
             precondition(control.keyEquivalent == (index == 0 ? "\r" : ""))
             precondition(accountsPage.isHidden == (index != 1) && settings.isHidden == (index != 2))
             if index == 1 || index == 2 {

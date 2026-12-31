@@ -22,8 +22,10 @@ struct MCGLCompatibilityAdapter {
 
     static let magic = Data("MCGLAD1\n".utf8)
     static let limit = 16 * 1024 * 1024
+    static let runtimePaths = ["PortSupport/bin/lwjgl.jar", "Bgfx/lwjgl.jar"]
 
-    static func decode(_ data: Data, key: Data, build: Int, runtimes: [String: String]) throws -> Self {
+    static func decode(_ data: Data, key: Data, build: Int, runtimes: [String: String],
+                       interfaces: [String: String]? = nil) throws -> Self {
         guard data.count > 76, data.count <= limit, data.prefix(8) == magic else {
             throw failure("Некорректный формат модуля совместимости.")
         }
@@ -38,9 +40,15 @@ struct MCGLCompatibilityAdapter {
         }
         let manifest = try JSONDecoder().decode(Manifest.self, from: payload.subdata(in: 4..<(4 + length)))
         let archive = payload.subdata(in: (4 + length)..<payload.count)
-        guard manifest.schema == 1, manifest.abi == "core-17", manifest.installer == "installer-1",
+        let binding: [String: String]?
+        switch manifest.schema {
+        case 1: binding = runtimes
+        case 2: binding = interfaces
+        default: binding = nil
+        }
+        guard let binding, manifest.runtimes == binding, manifest.abi == "core-17", manifest.installer == "installer-1",
               manifest.revision > 0, manifest.minimumBuild >= 0, manifest.minimumBuild <= build,
-              manifest.java == 21, manifest.runtimes == runtimes,
+              manifest.java == 21,
               manifest.archiveSHA256 == hash(archive) else {
             throw failure("Модуль не подходит к этой версии лаунчера или графических библиотек.")
         }
@@ -49,6 +57,27 @@ struct MCGLCompatibilityAdapter {
 
     static func hash(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func runtimeInterfaces(in resources: URL, java: URL) throws -> [String: String] {
+        let tools = resources.appendingPathComponent("PatchTools")
+        let asm = tools.appendingPathComponent("asm-debug-all.jar")
+        let task = Process()
+        task.executableURL = java
+        task.arguments = ["-cp", tools.path + ":" + asm.path, "MCGLRuntimeInterface"]
+            + runtimePaths.map { resources.appendingPathComponent($0).path }
+        let output = Pipe()
+        task.standardOutput = output
+        task.standardError = output
+        try task.run()
+        let lines = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .split(whereSeparator: \.isNewline).map(String.init)
+        task.waitUntilExit()
+        guard task.terminationStatus == 0, lines.count == runtimePaths.count,
+              lines.allSatisfy({ $0.count == 64 && $0.allSatisfy { "0123456789abcdef".contains($0) } }) else {
+            throw failure("Не удалось определить интерфейс графических библиотек.")
+        }
+        return Dictionary(uniqueKeysWithValues: zip(runtimePaths, lines))
     }
 
     static func failure(_ message: String) -> NSError {
@@ -67,11 +96,13 @@ final class MCGLCompatibilityAdapters {
         var rejected: [String: String] = [:]
     }
 
-    private static let endpoint = URL(string: "https://raw.githubusercontent.com/prilepv/mcgl-arm64/compatibility/adapters/v1/core-17/")!
+    private static let endpoint = URL(string: "https://raw.githubusercontent.com/prilepv/mcgl-arm64/compatibility/adapters/")!
     private let root: URL
+    private let legacyRoot: URL?
     private let key: Data
     private let build: Int
     private let runtimes: [String: String]
+    private let interfaces: [String: String]?
     private let transport: (URL) throws -> Data
     private let fm = FileManager.default
 
@@ -81,11 +112,14 @@ final class MCGLCompatibilityAdapters {
         return MCGLCompatibilityAdapter.hash(Data(binding.utf8))
     }
 
-    init(root: URL, build: Int, runtimes: [String: String], publisherKey: Data? = nil,
+    init(root: URL, build: Int, runtimes: [String: String], interfaces: [String: String]? = nil,
+         legacyRoot: URL? = nil, publisherKey: Data? = nil,
          transport: ((URL) throws -> Data)? = nil) {
         self.root = root
+        self.legacyRoot = legacyRoot
         self.build = build
         self.runtimes = runtimes
+        self.interfaces = interfaces
         self.key = publisherKey ?? Data(stride(from: 0, to: MCGLCompatibilityPacks.publisherKey.count, by: 2).map { offset in
             let start = MCGLCompatibilityPacks.publisherKey.index(MCGLCompatibilityPacks.publisherKey.startIndex, offsetBy: offset)
             return UInt8(MCGLCompatibilityPacks.publisherKey[start..<MCGLCompatibilityPacks.publisherKey.index(start, offsetBy: 2)], radix: 16)!
@@ -101,45 +135,80 @@ final class MCGLCompatibilityAdapters {
         guard flock(lock, LOCK_EX) == 0 else { throw MCGLCompatibilityAdapter.failure("Не удалось заблокировать состояние модулей.") }
         defer { flock(lock, LOCK_UN) }
         let url = root.appendingPathComponent("state.json")
-        var state = State()
-        if fm.fileExists(atPath: url.path) {
-            let info = try url.resourceValues(forKeys: [.fileSizeKey, .isSymbolicLinkKey, .isRegularFileKey])
-            guard info.isSymbolicLink != true, info.isRegularFile == true, (info.fileSize ?? Int.max) <= 64 * 1024 else {
-                throw MCGLCompatibilityAdapter.failure("Некорректное состояние модулей.")
+        var state: State
+        if let current = try readState(url) {
+            state = current
+        } else if let legacyRoot, let legacy = try? readState(legacyRoot.appendingPathComponent("state.json")) {
+            for identity in [legacy.current, legacy.previous] {
+                if let adapter = try? read(identity, from: legacyRoot) {
+                    try adapter.envelope.write(to: root.appendingPathComponent(adapter.identity + ".adapter"), options: .atomic)
+                }
             }
-            state = try JSONDecoder().decode(State.self, from: Data(contentsOf: url))
+            state = legacy
+        } else {
+            state = State()
         }
         let result = try action(&state)
         try JSONEncoder().encode(state).write(to: url, options: .atomic)
         return result
     }
 
-    private func read(_ identity: String?) throws -> MCGLCompatibilityAdapter? {
+    private func readState(_ url: URL) throws -> State? {
+        guard fm.fileExists(atPath: url.path) else { return nil }
+        let info = try url.resourceValues(forKeys: [.fileSizeKey, .isSymbolicLinkKey, .isRegularFileKey])
+        guard info.isSymbolicLink != true, info.isRegularFile == true, (info.fileSize ?? Int.max) <= 64 * 1024 else {
+            throw MCGLCompatibilityAdapter.failure("Некорректное состояние модулей.")
+        }
+        return try JSONDecoder().decode(State.self, from: Data(contentsOf: url))
+    }
+
+    private func read(_ identity: String?, from directory: URL? = nil) throws -> MCGLCompatibilityAdapter? {
         guard let identity else { return nil }
         guard identity.count == 64, identity.allSatisfy({ "0123456789abcdef".contains($0) }) else {
             throw MCGLCompatibilityAdapter.failure("Некорректный идентификатор модуля.")
         }
-        let url = root.appendingPathComponent(identity + ".adapter")
+        let url = (directory ?? root).appendingPathComponent(identity + ".adapter")
         let info = try url.resourceValues(forKeys: [.fileSizeKey, .isSymbolicLinkKey, .isRegularFileKey])
         guard info.isSymbolicLink != true, info.isRegularFile == true,
               (info.fileSize ?? Int.max) <= MCGLCompatibilityAdapter.limit else {
             throw MCGLCompatibilityAdapter.failure("Некорректный файл модуля.")
         }
-        let adapter = try MCGLCompatibilityAdapter.decode(Data(contentsOf: url), key: key, build: build, runtimes: runtimes)
+        let adapter = try decode(Data(contentsOf: url))
         guard adapter.identity == identity else { throw MCGLCompatibilityAdapter.failure("Файл модуля изменился.") }
         return adapter
+    }
+
+    private func decode(_ data: Data) throws -> MCGLCompatibilityAdapter {
+        try MCGLCompatibilityAdapter.decode(data, key: key, build: build, runtimes: runtimes, interfaces: interfaces)
     }
 
     func candidates(client: String?, progress: (String) -> Void) -> [MCGLCompatibilityAdapter] {
         if let client, client.count != 64 || !client.allSatisfy({ "0123456789abcdef".contains($0) }) { return [] }
         var downloaded: MCGLCompatibilityAdapter?
         progress("Проверка обновлений модуля совместимости…")
-        do {
-            let url = Self.endpoint.appendingPathComponent(Self.channel(for: runtimes), isDirectory: true)
+        var lastError: Error?
+        var bindings = [(1, runtimes)]
+        if let interfaces { bindings.insert((2, interfaces), at: 0) }
+        for (schema, binding) in bindings {
+            let url = Self.endpoint.appendingPathComponent("v\(schema)/core-17", isDirectory: true)
+                .appendingPathComponent(Self.channel(for: binding), isDirectory: true)
                 .appendingPathComponent("latest.adapter")
-            downloaded = try MCGLCompatibilityAdapter.decode(transport(url), key: key, build: build, runtimes: runtimes)
-        } catch {
-            progress("Обновление модуля совместимости недоступно: \(error.localizedDescription)")
+            do {
+                let adapter = try decode(transport(url))
+                guard adapter.manifest.schema == schema else {
+                    throw MCGLCompatibilityAdapter.failure("Модуль опубликован в неподходящем канале.")
+                }
+                downloaded = adapter
+                break
+            } catch is BoundedPackRequest.NotPublished {
+                // A new bridge may have only bundled tools. Preserve real errors from other channels.
+                continue
+            } catch {
+                lastError = error
+            }
+        }
+        if downloaded == nil, let lastError {
+            progress("Обновление модуля совместимости недоступно: \(lastError.localizedDescription)")
         }
         do {
             return try withState { state in

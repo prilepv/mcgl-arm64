@@ -33,6 +33,15 @@ final class MCGLLauncherPreferences {
         set { defaults.set(newValue.rawValue, forKey: "MCGLRenderer") }
     }
 
+    var winterDecor: Bool {
+        get {
+            if let enabled = defaults.object(forKey: "MCGLWinterDecor") as? Bool { return enabled }
+            let month = Calendar(identifier: .gregorian).component(.month, from: Date())
+            return month == 12 || month == 1
+        }
+        set { defaults.set(newValue, forKey: "MCGLWinterDecor") }
+    }
+
     var newsSource: MCGLNewsSource {
         get { defaults.string(forKey: "MCGLNewsSource").flatMap(MCGLNewsSource.init(rawValue:)) ?? .vk }
         set { defaults.set(newValue.rawValue, forKey: "MCGLNewsSource") }

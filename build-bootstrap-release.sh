@@ -48,6 +48,7 @@ swiftc -swift-version 5 -target arm64-apple-macosx14.0 \
     -module-cache-path /private/tmp/mcgl-swift-module-cache \
     -framework Cocoa -framework CryptoKit \
     "$script_dir/native-launcher/MCGLNativeLauncher.swift" \
+    "$script_dir/native-launcher/MCGLWinter.swift" \
     "$script_dir/native-launcher/MCGLProjectNews.swift" \
     "$script_dir/native-launcher/MCGLLauncherPreferences.swift" \
     "$script_dir/native-launcher/MCGLAccounts.swift" \
